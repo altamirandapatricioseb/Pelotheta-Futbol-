@@ -271,7 +271,7 @@ export function Landing({ data, charts }: { data: LandingData; charts: ChartDef[
     );
     const minMinutes = data.params.MIN_MINUTES ?? 450;
     const regulars = data.players.filter((p) => p.minutes >= minMinutes).sort((a, b) => b.minutes - a.minutes);
-    return { data, matches, regulars };
+    return { data, matches, regulars, team: data.teamName ?? 'Boca Juniors' };
   }, [data, competition, venue]);
 
   const sections = useMemo(
@@ -324,7 +324,8 @@ export function Landing({ data, charts }: { data: LandingData; charts: ChartDef[
             <span className="title-trace">Gráficos</span>
           </h1>
           <p className="mt-2 text-muted">
-            Boca Juniors 2026 · {charts.length} gráficos en {sections.length} categorías · {working} con datos
+            {data.teamName ?? 'Boca Juniors'} 2026 · {charts.length} gráficos en {sections.length} categorías ·{' '}
+            {working} con datos
           </p>
         </div>
         <div

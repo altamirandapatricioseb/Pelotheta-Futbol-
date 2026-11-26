@@ -4,6 +4,7 @@ import { getCatalog } from '@/lib/data/catalog';
 import { getFreshness } from '@/lib/data/freshness';
 import { getPlayerMaster } from '@/lib/data/players';
 import { getMarketValues, getPredictions, type Prediction, type Strength, type ValueRow } from '@/lib/data/models';
+import { getClubTeamMatches } from '@/lib/data/parquet';
 import { getLeagueClubs, getTeamMatches, getTeamWindowValues } from '@/lib/data/team';
 import { CURRENT_TEAM } from '@/config/teams';
 import type { PlayerRow, StatDef, TeamMatchRow } from '@/lib/stats/catalog';
@@ -54,6 +55,8 @@ export interface LandingData {
   /** Modelos (gráficos 108 a 110): valor de mercado, backtest del predictor y planteles de la liga. */
   models: { values: ValueRow[]; backtest: Prediction[]; clubs: Strength[] };
   updated: string | null;
+  /** Club de los gráficos (sin valor: Boca). */
+  teamName?: string;
 }
 
 const PAGE = 1000;
@@ -279,5 +282,44 @@ export async function getLandingData(): Promise<LandingData | null> {
       clubs: predictions.ok ? predictions.data.strengths.filter((s) => s.competition === 'liga') : [],
     },
     updated: freshness.lastUpdate,
+  };
+}
+
+/** Los mismos gráficos para otro club: sus partidos de liga con las estadísticas de Promiedos. Lo que
+ * solo existe para Boca (remates con xG, formaciones, notas, métricas propias) va vacío y esos
+ * gráficos lo dicen. */
+export async function getClubLandingData(uid: string, name: string): Promise<LandingData | null> {
+  const [matches, playerCatalog, teamCatalog, clubs] = await Promise.all([
+    getClubTeamMatches(uid, name),
+    getCatalog('player'),
+    getCatalog('team'),
+    getLeagueClubs(),
+  ]);
+  if (!matches.ok || matches.data.length === 0 || !playerCatalog.ok || !teamCatalog.ok) return null;
+  return {
+    // shortcut: el id de partido es el de Promiedos (texto); los gráficos solo lo usan para cruzar con
+    // datos de Boca (remates, formaciones), que acá van vacíos. Tipar `TeamMatchRow<string>` en todos
+    // los gráficos si alguno empieza a enlazar al partido.
+    matches: matches.data as unknown as TeamMatchRow[],
+    players: [],
+    playerCatalog: playerCatalog.data,
+    teamCatalog: teamCatalog.data,
+    windowValues: {},
+    clubs: clubs.ok ? clubs.data : [],
+    shots: [],
+    formations: {},
+    momentum: [],
+    playerMatches: {},
+    leaders: [],
+    referees: [],
+    previousSeason: [],
+    leaguePpg: null,
+    params: {},
+    situations: {},
+    projectionDetail: {},
+    metricSeries: {},
+    models: { values: [], backtest: [], clubs: [] },
+    updated: null,
+    teamName: name,
   };
 }

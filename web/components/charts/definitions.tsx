@@ -30,6 +30,8 @@ import {
 
 export interface ChartContext {
   data: LandingData;
+  /** Nombre del club elegido, para los rótulos («Goles de River Plate»). */
+  team: string;
   matches: TeamMatchRow[];
   /** Jugadores con al menos 450 minutos (referencia de percentiles y rankings). */
   regulars: PlayerRow[];
@@ -287,7 +289,7 @@ export const CHARTS: Record<string, ChartRender> = {
       },
     };
   },
-  g02: ({ matches, data }) => {
+  g02: ({ matches, data, team }) => {
     if (!matches.length || data.leaguePpg === null) return { empty: 'Falta la Tabla Anual de la liga.' };
     const acc = cumulative(matches.map(points));
     const league = matches.map((_, i) => (i + 1) * (data.leaguePpg ?? 0));
@@ -296,14 +298,14 @@ export const CHARTS: Record<string, ChartRender> = {
         <LineChart
           labels={matches.map(day)}
           series={[
-            { id: 'boca', label: 'Boca', slot: 1, values: acc },
+            { id: 'boca', label: team, slot: 1, values: acc },
             { id: 'liga', label: 'Promedio de la liga', slot: 2, values: league },
           ]}
-          label="Puntos acumulados de Boca contra el promedio de la liga"
+          label={`Puntos acumulados de ${team} contra el promedio de la liga`}
         />
       ),
       table: {
-        head: ['Partido', 'Boca', 'Promedio de la liga'],
+        head: ['Partido', team, 'Promedio de la liga'],
         rows: matches.map((m, i) => [matchLabel(m), acc[i] ?? null, league[i] ?? null]),
       },
     };
@@ -349,7 +351,7 @@ export const CHARTS: Record<string, ChartRender> = {
     ),
     table: { head: ['Partido', 'Resultado'], rows: matches.map((m) => [matchLabel(m), result(m)]) },
   }),
-  g06: ({ matches }) => {
+  g06: ({ matches, team }) => {
     const maxGf = Math.max(0, ...matches.map((m) => m.goalsFor));
     const maxGa = Math.max(0, ...matches.map((m) => m.goalsAgainst));
     const rows = Array.from({ length: maxGf + 1 }, (_, i) => String(i));
@@ -360,14 +362,14 @@ export const CHARTS: Record<string, ChartRender> = {
     return {
       node: (
         <Heatmap
-          rows={rows.map((r) => `Boca ${r}`)}
+          rows={rows.map((r) => `${team} ${r}`)}
           cols={cols.map((c) => `Rival ${c}`)}
           values={values}
           label="Cantidad de partidos por marcador"
         />
       ),
       table: {
-        head: ['Goles de Boca', ...cols.map((c) => `Rival ${c}`)],
+        head: [`Goles de ${team}`, ...cols.map((c) => `Rival ${c}`)],
         rows: rows.map((r, i) => [r, ...(values[i] ?? [])]),
       },
     };
@@ -506,7 +508,7 @@ export const CHARTS: Record<string, ChartRender> = {
       covered(matches, 'xg'),
     );
   },
-  g19: ({ data, matches }) => {
+  g19: ({ data, matches, team }) => {
     const ids = new Set(matches.map((m) => m.matchId));
     const shots = data.shots.filter((x) => x.boca && ids.has(x.matchId));
     if (!shots.length) return { empty: 'Solo hay tiros con coordenadas en los partidos de liga (StrikerAPI).' };
@@ -520,7 +522,7 @@ export const CHARTS: Record<string, ChartRender> = {
             goal: x.outcome === 'goal',
             title: `${x.player ?? 'Jugador'} · min ${String(x.minute ?? '')} · xG ${x.xg.toFixed(2)} · ${x.outcome}`,
           }))}
-          label="Remates de Boca: posición, xG (tamaño) y resultado"
+          label={`Remates de ${team}: posición, xG (tamaño) y resultado`}
         />
       ),
       table: {
@@ -983,7 +985,7 @@ export const CHARTS: Record<string, ChartRender> = {
   },
 
   // --- I. Competición ------------------------------------------------------------------------
-  g53: ({ data }) => {
+  g53: ({ data, team }) => {
     const ids = [
       'eq_goles_favor',
       'eq_goles_contra',
@@ -1009,13 +1011,13 @@ export const CHARTS: Record<string, ChartRender> = {
           horizontal
           labels={rows.map((r) => r.label)}
           series={[{ id: 'p', label: 'Percentil', slot: 1, values: rows.map((r) => r.value) }]}
-          label="Percentil de Boca entre los 30 clubes (100 = el mejor)"
+          label={`Percentil de ${team} entre los 30 clubes (100 = el mejor)`}
         />
       ),
-      table: { head: ['Estadística', 'Percentil de Boca'], rows: rows.map((r) => [r.label, r.value]) },
+      table: { head: ['Estadística', `Percentil de ${team}`], rows: rows.map((r) => [r.label, r.value]) },
     };
   },
-  g54: ({ matches }) => perMatchLine(matches, [{ key: 'eq_elo', label: 'Elo de Boca', slot: 1 }]),
+  g54: ({ matches, team }) => perMatchLine(matches, [{ key: 'eq_elo', label: `Elo de ${team}`, slot: 1 }]),
   g55: ({ matches }) => {
     const ms = matches.filter((m) => s(m, 'eq_elo_rival') !== null);
     return {
@@ -1033,11 +1035,11 @@ export const CHARTS: Record<string, ChartRender> = {
       coverage: covered(matches, 'eq_elo_rival'),
     };
   },
-  g56: ({ data }) => {
+  g56: ({ data, team }) => {
     const pts = data.clubs.flatMap((c): ScatterPoint[] =>
       c.stats.goals_for === undefined || c.stats.goals_against === undefined
         ? []
-        : [{ x: c.stats.goals_for, y: c.stats.goals_against, label: c.team, slot: c.team === 'Boca Juniors' ? 1 : 2 }],
+        : [{ x: c.stats.goals_for, y: c.stats.goals_against, label: c.team, slot: c.team === team ? 1 : 2 }],
     );
     if (!pts.length) return { empty: 'Sin promedios de la liga.' };
     return {
@@ -1046,7 +1048,7 @@ export const CHARTS: Record<string, ChartRender> = {
           medians
           points={pts}
           groups={[
-            { label: 'Boca', slot: 1 },
+            { label: team, slot: 1 },
             { label: 'Resto de la liga', slot: 2 },
           ]}
           xLabel="Goles a favor por partido"
@@ -1071,11 +1073,11 @@ export const CHARTS: Record<string, ChartRender> = {
     ),
 
   // --- J. Disciplina -------------------------------------------------------------------------
-  g59: ({ matches }) =>
+  g59: ({ matches, team }) =>
     perMatchLine(
       matches,
       [
-        { key: 'yellow_cards', label: 'Amarillas de Boca', slot: 5 },
+        { key: 'yellow_cards', label: `Amarillas de ${team}`, slot: 5 },
         { key: 'yellow_cards_against', label: 'Amarillas del rival', slot: 2 },
       ],
       5,
@@ -1377,14 +1379,14 @@ export const CHARTS: Record<string, ChartRender> = {
       rows: matches.map((m) => [m.date, m.opponent, `${String(m.goalsFor)}-${String(m.goalsAgainst)}`]),
     },
   }),
-  g72: ({ matches }) => {
+  g72: ({ matches, team }) => {
     const kind = (m: TeamMatchRow): [string, Slot | null] =>
       m.goalsFor - m.goalsAgainst >= 3
         ? ['Goleada a favor', 1]
         : m.goalsAgainst - m.goalsFor >= 3
           ? ['Goleada en contra', 5]
           : (s(m, 'red_cards') ?? 0) > 0
-            ? ['Expulsión de Boca', 2]
+            ? [`Expulsión de ${team}`, 2]
             : ['', null];
     return {
       node: (
@@ -1401,7 +1403,7 @@ export const CHARTS: Record<string, ChartRender> = {
             items={[
               { label: 'Goleada a favor', slot: 1 },
               { label: 'Goleada en contra', slot: 3 },
-              { label: 'Expulsión de Boca', slot: 4 },
+              { label: `Expulsión de ${team}`, slot: 4 },
             ]}
           />
         </>
@@ -1473,19 +1475,19 @@ export const CHARTS: Record<string, ChartRender> = {
     ),
 
   // --- O. Táctica ----------------------------------------------------------------------------
-  g85: ({ data, matches }) =>
-    formationChart(matches, (m) => data.formations[m.matchId]?.boca ?? null, 'Formación de Boca'),
+  g85: ({ data, matches, team }) =>
+    formationChart(matches, (m) => data.formations[m.matchId]?.boca ?? null, `Formación de ${team}`),
   g86: ({ data, matches }) =>
     formationChart(matches, (m) => data.formations[m.matchId]?.rival ?? null, 'Formación del rival'),
-  g87: ({ data }) => {
+  g87: ({ data, team }) => {
     if (!data.momentum.length) return { empty: 'Sin momentum cargado.' };
     return {
       node: (
         <LineChart
           area
           labels={data.momentum.map((x) => String(x.minute))}
-          series={[{ id: 'm', label: 'Momentum de Boca', slot: 1, values: data.momentum.map((x) => x.value) }]}
-          label="Momentum promedio por minuto (positivo: domina Boca)"
+          series={[{ id: 'm', label: `Momentum de ${team}`, slot: 1, values: data.momentum.map((x) => x.value) }]}
+          label={`Momentum promedio por minuto (positivo: domina ${team})`}
         />
       ),
       table: { head: ['Minuto', 'Momentum'], rows: data.momentum.map((x) => [x.minute, x.value]) },
@@ -1509,7 +1511,7 @@ export const CHARTS: Record<string, ChartRender> = {
       coverage: covered(matches, 'passes_against'),
     };
   },
-  g89: ({ matches }) => {
+  g89: ({ matches, team }) => {
     const axes = [
       ['Posesión', 'possession_pct'],
       ['Pases', 'passes'],
@@ -1526,14 +1528,14 @@ export const CHARTS: Record<string, ChartRender> = {
         <Radar
           axes={axes.map(([l]) => l)}
           series={[
-            { id: 'b', label: 'Boca', slot: 1, values: boca.map(norm) },
+            { id: 'b', label: team, slot: 1, values: boca.map(norm) },
             { id: 'r', label: 'Sus rivales', slot: 2, values: rival.map(norm) },
           ]}
-          label="Perfil de estilo: Boca frente al promedio de sus rivales (100 = el mayor de los dos)"
+          label={`Perfil de estilo: ${team} frente al promedio de sus rivales (100 = el mayor de los dos)`}
         />
       ),
       table: {
-        head: ['Estadística', 'Boca', 'Rivales'],
+        head: ['Estadística', team, 'Rivales'],
         rows: axes.map(([l], i) => [l, boca[i] ?? null, rival[i] ?? null]),
       },
     };

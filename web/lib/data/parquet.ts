@@ -877,3 +877,24 @@ export async function getClubPlayerLines(uid: string, name: string): Promise<Arc
     return failure(cause);
   }
 }
+
+const projectionSchema = z.object({ player_id: z.string(), stat_id: z.string(), value: num });
+
+/** Rendimiento, Mejoría y Potencial de un jugador (cálculo propio, sección 6.1): {métrica: valor}. */
+export async function getPlayerProjection(
+  uid: string,
+  playerId: string,
+): Promise<ArchiveResult<Record<string, number>>> {
+  try {
+    const manifest = await getManifest();
+    const files = manifest.archivos.filter(
+      (f) => f.tabla === 'league_player_projection' && inScope(f.ruta, uid.slice(0, 3).toUpperCase(), false),
+    );
+    const rows = (await Promise.all(files.map((f) => readTable(f.ruta, projectionSchema)))).flat();
+    const out: Record<string, number> = {};
+    for (const r of rows) if (r.player_id === playerId && r.value !== null) out[r.stat_id] = r.value;
+    return { ok: true, data: out };
+  } catch (cause) {
+    return failure(cause);
+  }
+}

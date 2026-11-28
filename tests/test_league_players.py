@@ -327,3 +327,44 @@ def test_raw_goes_private_and_profiles_public(tmp_path: Path) -> None:
     manifests = ex.export(lambda view: rows.get(view, []), tmp_path, sorted(ex.LEAGUE_PLAYER_VIEWS))
     assert [f["tabla"] for f in manifests["publico"]["archivos"]] == ["league_player_profile"]
     assert [f["tabla"] for f in manifests["privado"]["archivos"]] == ["league_player_match"]
+
+
+def test_projection_for_every_club_of_the_league_keeps_source_ids() -> None:
+    import random
+
+    from pipeline.export_parquet import league_projection_rows
+
+    rnd = random.Random(3)  # noqa: S311  (datos de prueba)
+    raw = []
+    for team, prefix in (("A", ""), ("B", "ss")):
+        for n in range(12):
+            for day in range(1, 9):
+                raw.append(
+                    {
+                        **game(
+                            n,
+                            team,
+                            "M",
+                            day,
+                            minutes_played=90,
+                            goals=rnd.randint(0, 1),
+                            key_pass=rnd.randint(0, 3),
+                            rating=6 + rnd.random() * 2,
+                            total_shots=rnd.randint(0, 4),
+                            accurate_pass=30 + rnd.randint(0, 20),
+                            total_pass=55,
+                            won_tackle=rnd.randint(0, 3),
+                            interception=rnd.randint(0, 2),
+                            ball_recovery=rnd.randint(2, 8),
+                        ),
+                        "player_id": f"{prefix}{n}" if prefix else n,
+                        "event_id": f"{team}{day}",
+                        "competition_uid": "uru-primera",
+                        "country_code": "URU",
+                    }
+                )
+    raw.append({**raw[0], "competition_uid": "csa-copa-libertadores"})  # las copas no entran
+    rows = league_projection_rows(raw)
+    index = {(r["team_name"], r["player_id"]) for r in rows if r["stat_id"] == "rendimiento_indice"}
+    assert ("A", "0") in index and ("B", "ss0") in index
+    assert {r["competition_uid"] for r in rows} == {"uru-primera"}

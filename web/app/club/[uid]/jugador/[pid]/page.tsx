@@ -9,6 +9,7 @@ import {
   DATASET_URL,
   getClubPlayerMatches,
   getLeaguePlayer,
+  getPlayerProjection,
   PLAYER_STATS,
   type PlayerProfile,
 } from '@/lib/data/parquet';
@@ -16,6 +17,13 @@ import { formatNumber, NOT_AVAILABLE } from '@/lib/format';
 
 // Los ids vienen de la URL: club como en /club/[uid] y jugador con el id de su fuente (Bzzoiro o `ss…`).
 const playerId = z.string().min(1).max(120);
+const PROJECTION = [
+  ['rendimiento_indice', 'Índice de rendimiento'],
+  ['mejoria_alpha', 'Mejoría α'],
+  ['mejoria_beta', 'Mejoría β'],
+  ['potencial_alpha', 'Potencial α'],
+  ['potencial_beta', 'Potencial β'],
+] as const;
 const paramsSchema = z.object({ uid: z.string().regex(/^[a-z]{3}-[a-z0-9-]{1,80}$/), pid: playerId });
 const searchSchema = z.object({ vs: playerId.optional().catch(undefined) });
 
@@ -70,7 +78,11 @@ export default async function LeaguePlayerPage(props: PageProps) {
   if (!result.ok) return <ErrorNotice code={result.code} />;
   if (result.data === null) notFound();
   const { club, league, player, peers, versus } = result.data;
-  const games = await getClubPlayerMatches(club.uid, club.name);
+  const [games, projection] = await Promise.all([
+    getClubPlayerMatches(club.uid, club.name),
+    getPlayerProjection(club.uid, player.player_id ?? ''),
+  ]);
+  const metrics = projection.ok ? projection.data : {};
   const mine = games.ok ? (games.data ?? []).filter((g) => g.playerId === player.player_id) : [];
   const stats = PLAYER_STATS.filter(
     ([stat]) => player[`pct_${stat}`] != null || (versus !== null && versus[`pct_${stat}`] != null),
@@ -155,6 +167,24 @@ export default async function LeaguePlayerPage(props: PageProps) {
           </tbody>
         </table>
       </div>
+
+      {Object.keys(metrics).length ? (
+        <section className="grid gap-2" aria-labelledby="proyeccion">
+          <h2 id="proyeccion" className="text-xl font-bold">
+            Rendimiento, Mejoría y Potencial
+          </h2>
+          <ul className="grid gap-1">
+            {PROJECTION.filter(([k]) => metrics[k] !== undefined).map(([k, label]) => (
+              <li key={k}>
+                <strong>{label}:</strong> {formatNumber(metrics[k], 1)}
+              </li>
+            ))}
+          </ul>
+          <p className="text-sm text-muted">
+            Las mismas métricas propias que Boca, calculadas igual y contra los de su posición en la liga.
+          </p>
+        </section>
+      ) : null}
 
       {mine.length ? <PlayerMatchTable rows={mine} /> : null}
 

@@ -108,6 +108,7 @@ TABLES = [
     Table("league_fixture", "liga", "abierta", "Próximos partidos de la liga (Promiedos)"),
     Table("league_team_match", "liga", "abierta", "Estadísticas de equipo por partido (Promiedos)"),
     Table("league_prediction", "liga", "abierta", "Backtest del predictor: modelo propio"),
+    Table("league_player_projection", "liga", "abierta", "Rendimiento, Mejoría y Potencial: cálculo propio"),
     Table(
         "league_player_line", "liga", "abierta", "Minutos, goles y tarjetas por jugador y partido (Promiedos)"
     ),
@@ -527,6 +528,41 @@ def unify_club_names(rows: list[dict[str, Any]], standings: list[dict[str, Any]]
     ]
 
 
+def league_projection_rows(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rendimiento, Mejoría y Potencial (sección 6.1) de cada jugador de cada liga, contra los de su
+    posición en el resto de la liga, igual que los de Boca. Se publica el índice, no el crudo."""
+    from pipeline import projection_data as pdat
+
+    by_league: dict[tuple[Any, Any], list[dict[str, Any]]] = defaultdict(list)
+    for r in raw:
+        uid = r.get("competition_uid") or ""
+        if "-copa-" not in uid and "eliminatorias" not in uid and r.get("team_name"):
+            by_league[(uid, r.get("country_code"))].append(r)
+    out: list[dict[str, Any]] = []
+    for (uid, country), rows in by_league.items():
+        # Los ids de ScoutingStats son texto («ss123»): se numeran para el cálculo y se devuelven.
+        ids = {pid: i for i, pid in enumerate(sorted({str(r["player_id"]) for r in rows}), start=1)}
+        back = {i: pid for pid, i in ids.items()}
+        numbered = [{**r, "player_id": ids[str(r["player_id"])]} for r in rows]
+        for team in sorted({r["team_name"] for r in rows}):
+            own = [r for r in numbered if r["team_name"] == team]
+            matches = len({r["event_id"] for r in own})
+            players = pdat.league_seasons(own, exclude_team="")
+            others = pdat.league_seasons(numbered, exclude_team=team)
+            out += [
+                {
+                    "player_id": back[-row["entity_id"]],
+                    "team_name": team,
+                    "stat_id": row["stat_id"],
+                    "value": row["value"],
+                    "competition_uid": uid,
+                    "country_code": country,
+                }
+                for row in pdat.projection_rows(players, matches, others)
+            ]
+    return out
+
+
 def league_prediction_rows(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Backtest del predictor en cada liga (5k-6): cada partido pronosticado solo con los anteriores,
     con el mismo modelo que la web. Sin columna `source`: es cálculo propio y se publica."""
@@ -656,6 +692,7 @@ def main(argv: list[str] | None = None) -> int:
     with httpx.Client(timeout=TIMEOUT) as client:
         clubs = sorted({r["team_name"] for r in fetch("league_standing") if r.get("team_name")})
         league_rows["league_prediction"] = league_prediction_rows(fetch("league_result"))
+        league_rows["league_player_projection"] = league_projection_rows(league_rows["league_player_match"])
         league_rows["league_market_value"] = league_value_rows(clubs)
         manifests = export(fetch, out)
     for visibility, manifest in manifests.items():

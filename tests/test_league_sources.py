@@ -365,3 +365,45 @@ def test_promiedos_team_stats_of_any_game_and_team_match_rows() -> None:
     # Si los minutos no cierran con el marcador, no hay tramos (no se adivinan).
     partial = game.model_copy(update={"home_goal_minutes": [10]})
     assert "goals_for_00_15" not in team_match_rows([partial], {})[0]["stats"]
+
+
+def test_promiedos_player_lines_for_both_teams() -> None:
+    lineup = lambda side, starting, bench: {  # noqa: E731
+        "team_num": side,
+        "starting": [{"name": n, "position": "Delantero"} for n in starting],
+        "bench": [{"name": n, "position": "Defensor"} for n in bench],
+    }
+    game = {
+        "teams": [{"id": "aa"}, {"id": "bb"}],
+        "events": [
+            {
+                "name": "Final",
+                "rows": [
+                    {"events": [{"type": 1, "time": "10'", "team": 1, "texts": ["Ana Gol", "Bea Pase"]}]},
+                    {"events": [{"type": 15, "time": "60'", "team": 2, "texts": ["Dan Entra", "Cai Sale"]}]},
+                    {"events": [{"type": 6, "time": "80'", "team": 1, "texts": ["Bea Pase"]}]},
+                ],
+            }
+        ],
+        "players": {
+            "lineups": {
+                "teams": [
+                    lineup(1, ["Ana Gol", "Bea Pase"], ["Nadie"]),
+                    lineup(2, ["Cai Sale"], ["Dan Entra"]),
+                ]
+            }
+        },
+    }
+    rows = {r["player_name"]: r for r in pd.parse_player_lines(game)}
+    assert set(rows) == {"Ana Gol", "Bea Pase", "Cai Sale", "Dan Entra"}  # el suplente que no entró no está
+    assert (rows["Ana Gol"]["goals"], rows["Bea Pase"]["goal_assist"], rows["Bea Pase"]["red_card"]) == (
+        1,
+        1,
+        1,
+    )
+    assert (
+        rows["Bea Pase"]["minutes_played"],
+        rows["Cai Sale"]["minutes_played"],
+        rows["Dan Entra"]["minutes_played"],
+    ) == (80, 60, 30)
+    assert rows["Dan Entra"]["started"] is False and rows["Dan Entra"]["team_id"] == "bb"

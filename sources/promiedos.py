@@ -240,6 +240,71 @@ def _stat_value(text: str) -> float | None:
 # --- partido ----------------------------------------------------------------------------
 
 
+def parse_player_lines(game: dict[str, Any]) -> list[dict[str, Any]]:
+    """Una fila por jugador que jugó, de los dos equipos (etapa 6): titular, minutos, goles,
+    asistencias y tarjetas, desde la alineación y los eventos. Promiedos permite compartirlo."""
+    teams = (game.get("teams") or [])[:2]
+    stages = game.get("events") or []
+    end_minute = 120 if any(s.get("name") == "Suplementario" for s in stages) else 90
+    sub_in: dict[tuple[int, str], int] = {}
+    sub_out: dict[tuple[int, str], int] = {}
+    sent_off: dict[tuple[int, str], int] = {}
+    count: dict[tuple[int, str], dict[str, int]] = {}
+    for stage in stages:
+        if stage.get("is_penalties_stage"):
+            continue  # la tanda no suma goles ni minutos
+        for row in stage.get("rows") or []:
+            for ev in row.get("events") or []:
+                kind = EVENT_TYPES.get(ev.get("type"), "otro")
+                texts = [player_key(t) for t in ev.get("texts") or []]
+                side = ev.get("team")
+                if kind in ("var", "otro") or not texts or side not in (1, 2):
+                    continue
+                minute, _ = parse_minute(ev["time"])
+                main, related = texts[0], texts[1] if len(texts) > 1 else None
+                if kind == "cambio" and related:
+                    sub_in[(side, main)], sub_out[(side, related)] = minute, minute
+                    continue
+                if kind in SENDING_OFF:
+                    sent_off[(side, main)] = minute
+                stat = {"gol": "goals", "penal_convertido": "goals", "amarilla": "yellow_card"}.get(kind)
+                stat = stat or ("red_card" if kind in SENDING_OFF else None)
+                if stat:
+                    c = count.setdefault((side, main), {})
+                    c[stat] = c.get(stat, 0) + 1
+                if kind == "gol" and related:
+                    c = count.setdefault((side, related), {})
+                    c["goal_assist"] = c.get("goal_assist", 0) + 1
+    rows = []
+    for lineup in ((game.get("players") or {}).get("lineups") or {}).get("teams") or []:
+        side = lineup.get("team_num")
+        if side not in (1, 2) or len(teams) < side:
+            continue
+        for started, group in ((True, lineup.get("starting") or []), (False, lineup.get("bench") or [])):
+            for p in group:
+                if not p.get("name"):
+                    continue
+                key = player_key(p["name"])
+                minute_in = 0 if started else sub_in.get((side, key))
+                if minute_in is None:
+                    continue  # suplente que no entró
+                exits = [m for m in (sub_out.get((side, key)), sent_off.get((side, key))) if m is not None]
+                minute_out = max(minute_in, min([*exits, end_minute]))
+                rows.append(
+                    {
+                        "team_id": teams[side - 1]["id"],
+                        "player_key": key,
+                        "player_name": p["name"],
+                        "position": position_group(p.get("position")),
+                        "age": p.get("age") if isinstance(p.get("age"), int) else None,
+                        "started": started,
+                        "minutes_played": minute_out - minute_in,
+                        **count.get((side, key), {}),
+                    }
+                )
+    return rows
+
+
 def parse_team_stats(game: dict[str, Any]) -> dict[str, dict[str, float]]:
     """Estadísticas de equipo (Opta) de cualquier partido, por id de club de Promiedos."""
     ids = [t["id"] for t in (game.get("teams") or [])[:2]]

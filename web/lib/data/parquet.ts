@@ -823,3 +823,55 @@ export async function getClubPredictions(uid: string, name: string): Promise<Arc
     return failure(cause);
   }
 }
+
+const playerLineSchema = z.object({
+  match_date: z.string(),
+  team_name: z.string(),
+  opponent: z.string(),
+  player_key: z.string(),
+  player_name: z.string(),
+  position: text,
+  started: z.boolean(),
+  minutes_played: num,
+  goals: num.optional(),
+  goal_assist: num.optional(),
+  yellow_card: num.optional(),
+  red_card: num.optional(),
+});
+
+/** Minutos, goles y tarjetas por jugador y partido de un club (Promiedos, público; etapa 6). Para las
+ * ligas sin estadísticas por jugador de Bzzoiro ni ScoutingStats (Paraguay, Primera B, Federal A). */
+export async function getClubPlayerLines(uid: string, name: string): Promise<ArchiveResult<PlayerMatchStat[]>> {
+  try {
+    const manifest = await getManifest();
+    const files = manifest.archivos.filter(
+      (f) => f.tabla === 'league_player_line' && inScope(f.ruta, uid.slice(0, 3).toUpperCase(), false),
+    );
+    const own = norm(name);
+    const rows = (await Promise.all(files.map((f) => readTable(f.ruta, playerLineSchema)))).flat();
+    return {
+      ok: true,
+      data: rows
+        .filter((r) => norm(r.team_name) === own)
+        .map((r) => {
+          const stats: Record<string, number> = { started: r.started ? 1 : 0 };
+          for (const k of ['minutes_played', 'goals', 'goal_assist', 'yellow_card', 'red_card'] as const) {
+            const v = r[k];
+            if (v !== null && v !== undefined) stats[k] = v;
+          }
+          return {
+            playerId: r.player_key,
+            playerName: r.player_name,
+            position: r.position,
+            date: r.match_date,
+            opponent: r.opponent,
+            minutes: r.minutes_played ?? 0,
+            stats,
+          };
+        })
+        .toSorted((a, b) => a.date.localeCompare(b.date)),
+    };
+  } catch (cause) {
+    return failure(cause);
+  }
+}

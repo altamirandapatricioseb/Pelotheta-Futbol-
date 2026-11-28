@@ -76,6 +76,7 @@ def collect(
         fixtures.update({g["ext_id"]: g for g in pd.upcoming_league_games(data, names)})
     queue, seen, games = deque(refs.values()), set(), []
     team_stats: dict[str, dict[str, dict[str, float]]] = {}
+    lines: list[dict[str, Any]] = []
     new = pending = 0
     while queue:
         ref = queue.popleft()
@@ -96,6 +97,16 @@ def collect(
         if game is not None:
             games.append(game)
             team_stats[game.ext_id] = {names[t]: v for t, v in pd.parse_team_stats(raw).items() if t in names}
+            pair = {game.home_team: game.away_team, game.away_team: game.home_team}
+            for line in pd.parse_player_lines(raw):
+                team = names.get(line.pop("team_id"))
+                if team in pair:
+                    base = {
+                        "source": pd.SOURCE,
+                        "ext_id": game.ext_id,
+                        "match_date": game.match_date.isoformat(),
+                    }
+                    lines.append({**base, "team_name": team, "opponent": pair[team], **line})
     if report is not None:
         report.update({"partidos": len(games), "pendientes": pending, "consultas_nuevas": new})
     return {
@@ -107,4 +118,5 @@ def collect(
         "league_fixture": sorted(fixtures.values(), key=lambda g: g["kickoff_at"]),
         "league_situation": league_situations.situations(games, season_year),
         "league_team_match": team_match_rows(games, team_stats),
+        "league_player_line": lines,
     }

@@ -5,6 +5,7 @@ import { formatNumber, NOT_AVAILABLE } from '@/lib/format';
 
 // Estadísticas por jugador de cualquier club, del crudo de Bzzoiro y ScoutingStats (etapa 5k-3).
 const STATS: readonly [key: string, label: string][] = [
+  ['started', 'Titular'],
   ['goals', 'Goles'],
   ['goal_assist', 'Asist.'],
   ['expected_goals', 'xG'],
@@ -17,6 +18,8 @@ const STATS: readonly [key: string, label: string][] = [
   ['interception', 'Intercep.'],
   ['ball_recovery', 'Recup.'],
   ['saves', 'Atajadas'],
+  ['yellow_card', 'Amarillas'],
+  ['red_card', 'Rojas'],
 ];
 const DECIMALS = new Set(['expected_goals', 'expected_assists']);
 const twoDecimals = new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -72,7 +75,16 @@ export function seasonLines(rows: readonly PlayerMatchStat[]): SeasonLine[] {
 }
 
 /** Jugadores de un club con sus totales de la temporada (la misma idea que el plantel de Boca). */
-export function ClubSeasonTable({ uid, rows }: { uid: string; rows: readonly PlayerMatchStat[] }) {
+export function ClubSeasonTable({
+  uid,
+  rows,
+  link = true,
+}: {
+  uid: string;
+  rows: readonly PlayerMatchStat[];
+  /** Sin perfil del jugador (solo Promiedos) no hay ficha a la que enlazar. */
+  link?: boolean;
+}) {
   const lines = seasonLines(rows);
   const cols = present(lines);
   return (
@@ -98,9 +110,16 @@ export function ClubSeasonTable({ uid, rows }: { uid: string; rows: readonly Pla
           {lines.map((l) => (
             <tr key={l.playerId}>
               <th scope="row" className="text-left">
-                <Link href={`/club/${uid}/jugador/${encodeURIComponent(l.playerId)}`} className="focus-ring underline">
-                  {l.playerName}
-                </Link>
+                {link ? (
+                  <Link
+                    href={`/club/${uid}/jugador/${encodeURIComponent(l.playerId)}`}
+                    className="focus-ring underline"
+                  >
+                    {l.playerName}
+                  </Link>
+                ) : (
+                  l.playerName
+                )}
               </th>
               <td className="text-left">{l.position ?? NOT_AVAILABLE}</td>
               <td>{formatNumber(l.matches)}</td>

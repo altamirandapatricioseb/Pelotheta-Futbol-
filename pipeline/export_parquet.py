@@ -109,6 +109,9 @@ TABLES = [
     Table("league_team_match", "liga", "abierta", "Estadísticas de equipo por partido (Promiedos)"),
     Table("league_prediction", "liga", "abierta", "Backtest del predictor: modelo propio"),
     Table(
+        "league_player_line", "liga", "abierta", "Minutos, goles y tarjetas por jugador y partido (Promiedos)"
+    ),
+    Table(
         "league_situation",
         "liga",
         "abierta",

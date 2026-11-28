@@ -5,6 +5,7 @@ import { TeamTableView } from '@/components/team/team-table';
 import { getCatalog, getStatSets } from '@/lib/data/catalog';
 import {
   getClub,
+  getClubPlayerLines,
   getClubPlayerMatches,
   getClubPredictions,
   getClubTeamMatches,
@@ -89,7 +90,11 @@ async function TeamTable({ club }: { club: Club }) {
 async function SquadTotals({ club }: { club: Club }) {
   const rows = await getClubPlayerMatches(club.uid, club.name);
   if (!rows.ok) return <ErrorNotice code={rows.code} />;
-  return rows.data?.length ? <ClubSeasonTable uid={club.uid} rows={rows.data} /> : null;
+  if (rows.data?.length) return <ClubSeasonTable uid={club.uid} rows={rows.data} />;
+  // Sin el detalle de Bzzoiro ni ScoutingStats: minutos, goles y tarjetas de Promiedos.
+  const lines = await getClubPlayerLines(club.uid, club.name);
+  if (!lines.ok) return <ErrorNotice code={lines.code} />;
+  return lines.data.length ? <ClubSeasonTable uid={club.uid} rows={lines.data} link={false} /> : null;
 }
 
 async function Backtest({ club }: { club: Club }) {

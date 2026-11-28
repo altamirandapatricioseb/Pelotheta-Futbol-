@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import time
 import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Iterable
@@ -308,6 +309,19 @@ def push(out: Path, public_repo: str, private_repo: str | None, token: str) -> N
         )
 
 
+# El workflow corta a los 240 minutos: cada fuente baja páginas nuevas solo hasta su minuto límite desde
+# el arranque y deja el resto para la próxima corrida. Con topes por cantidad, una corrida lenta (la del
+# 26-nov) llegó al corte sin subir nada. Lo que queda después de Promiedos es para Supabase y la subida.
+PHASE_END_MINUTES = {"bzzoiro": 70, "scoutingstats": 110, "promiedos": 170}
+_START = time.monotonic()
+
+
+def within_time(source: str, budget: int, seconds_each: float) -> int:
+    """Páginas nuevas que entran en el tiempo que le queda a la fuente, sin pasar su tope."""
+    left = _START + PHASE_END_MINUTES[source] * 60 - time.monotonic()
+    return max(0, min(budget, int(left / seconds_each)))
+
+
 # Tope de consultas nuevas a Bzzoiro por exportación: la cuota es de 7 500 por día y la corrida diaria
 # usa una parte. Una temporada entera de las 13 competiciones son ~6 600; se completa en pocas corridas.
 BZZOIRO_BUDGET = 3000
@@ -330,7 +344,9 @@ def league_player_rows(season_year: int = 2026) -> dict[str, list[dict[str, Any]
     for uid, league_id in bz.LEAGUES.items():
         report: dict[str, int] = {}
         try:
-            raw = lp.collect(client, league_id, season_year, max_new=budget, report=report)
+            raw = lp.collect(
+                client, league_id, season_year, max_new=within_time("bzzoiro", budget, 1.2), report=report
+            )
         except bz.BzzoiroError as exc:
             print(f"Aviso: Bzzoiro no respondió en {uid} ({exc}).", file=sys.stderr)
             continue
@@ -360,7 +376,14 @@ def league_scouting_rows(season_year: int = 2026) -> dict[str, list[dict[str, An
         for uid, (path, slug) in ss.LEAGUES.items():
             report: dict[str, int] = {}
             try:
-                raw = ls.collect(client, path, slug, season_year, max_new=max(budget, 0), report=report)
+                raw = ls.collect(
+                    client,
+                    path,
+                    slug,
+                    season_year,
+                    max_new=within_time("scoutingstats", budget, 3.5),
+                    report=report,
+                )
             except (FetchError, RetryableFetchError) as exc:
                 print(f"Aviso: ScoutingStats no respondió en {uid} ({exc}).", file=sys.stderr)
                 continue
@@ -394,7 +417,12 @@ def league_promiedos_rows(season_year: int = 2026) -> dict[str, list[dict[str, A
             report: dict[str, int] = {}
             try:
                 tables = lpr.collect(
-                    client, path, league_id, season_year, max_new=max(budget, 0), report=report
+                    client,
+                    path,
+                    league_id,
+                    season_year,
+                    max_new=within_time("promiedos", budget, 3.5),
+                    report=report,
                 )
             except lpr.ERRORS as exc:
                 print(f"Aviso: Promiedos no respondió en {uid} ({exc}).", file=sys.stderr)

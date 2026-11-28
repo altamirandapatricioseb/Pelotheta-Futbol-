@@ -16,7 +16,7 @@ concurrency:
 jobs:
   export:
     runs-on: ubuntu-latest
-    timeout-minutes: 240  # Bzzoiro (3000 consultas a 1 por segundo) + ScoutingStats (600 páginas a 3 s) + Promiedos
+    timeout-minutes: 240  # el exportador corta cada fuente por tiempo (PHASE_END_MINUTES) y sube a los ~3 h
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2

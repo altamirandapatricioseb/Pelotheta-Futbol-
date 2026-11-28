@@ -126,3 +126,13 @@ def test_unify_club_names_per_league() -> None:
         "Sport",
         "Atlético Nacional",
     ]
+
+
+def test_within_time_caps_by_budget_and_by_the_clock(monkeypatch) -> None:
+    from pipeline import export_parquet as ep
+
+    monkeypatch.setattr(ep, "_START", ep.time.monotonic())
+    assert ep.within_time("bzzoiro", 50, 1.0) == 50  # con tiempo de sobra manda el tope
+    monkeypatch.setattr(ep, "_START", ep.time.monotonic() - 71 * 60)
+    assert ep.within_time("bzzoiro", 50, 1.0) == 0  # pasado su minuto límite no baja nada nuevo
+    assert ep.within_time("promiedos", 10_000, 3.5) < 10_000  # el reloj recorta un tope grande

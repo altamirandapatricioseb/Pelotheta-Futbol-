@@ -1,9 +1,12 @@
 # Exportación a Parquet y subida a Hugging Face (etapa 3 de docs/plan-escala-conmebol.md).
-# Solo manual hasta que el dueño apruebe publicar: necesita HF_TOKEN y HF_DATASET_REPO en GitHub
-# Secrets. HF_PRIVATE_DATASET_REPO (opcional) recibe lo restringido y tiene que ser privado.
+# Corre sola todas las noches (cada corrida sigue desde la caché de la anterior) y también a mano.
+# Necesita HF_TOKEN y HF_DATASET_REPO en GitHub Secrets. HF_PRIVATE_DATASET_REPO (opcional) recibe lo
+# restringido y tiene que ser privado. Si falla, abre un issue «exportacion» (o lo comenta).
 name: Exportar Parquet
 
 on:
+  schedule:
+    - cron: '13 3 * * *' # 00:13 en Argentina: termina antes de «Actualizar datos» (09:00 UTC del día 1)
   workflow_dispatch:
 
 permissions:
@@ -17,6 +20,9 @@ jobs:
   export:
     runs-on: ubuntu-latest
     timeout-minutes: 240  # el exportador corta cada fase por tiempo (PHASE_END_MINUTES) y sube antes de los 240
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
@@ -44,3 +50,17 @@ jobs:
         with:
           path: data/raw/cache
           key: raw-cache-${{ github.run_id }}
+      - name: Abrir o comentar el issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh label create exportacion --color B60205 --description "Exportar Parquet falló" --force
+          abierto=$(gh issue list --label exportacion --state open --json number --jq '.[0].number')
+          cuerpo="La exportación a Parquet falló ($(date -u +%FT%TZ)). Corrida: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if [ -n "$abierto" ]; then
+            gh issue comment "$abierto" --body "$cuerpo"
+          else
+            gh issue create --title "Exportar Parquet falló" --label exportacion --body "$cuerpo"
+          fi

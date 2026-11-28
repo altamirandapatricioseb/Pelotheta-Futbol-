@@ -30,7 +30,25 @@ LEAGUES = {
     "par-primera": ("/league/copa-de-primera/gcb", "gcb"),
     "chi-primera": ("/league/campeonato-nacional/bdf", "bdf"),
     "col-primera-a": ("/league/liga-betplay/gca", "gca"),
+    # Copas continentales (5k-5): los clubes salen de las tablas de grupos.
+    "csa-copa-libertadores": ("/league/libertadores/bac", "bac"),
+    "csa-copa-sudamericana": ("/league/conmebol-sudamericana/dij", "dij"),
+    # Copas nacionales por eliminación (sin tabla de grupos): los clubes salen de las ligas del país.
+    "arg-copa-argentina": ("/league/copa-argentina/gea", "gea"),
+    "bra-copa-do-brasil": ("/league/copa-do-brasil/bbf", "bbf"),
 }
+FEEDERS = {
+    "arg-copa-argentina": [
+        "arg-liga-profesional-argentina",
+        "arg-primera-nacional",
+        "arg-primera-b",
+        "arg-federal-a",
+    ],
+    "bra-copa-do-brasil": ["bra-serie-a"],
+}
+# De las copas no van situaciones ni líderes: en la ficha se mezclarían con los de la liga.
+CUPS = {"csa-copa-libertadores", "csa-copa-sudamericana", *FEEDERS}
+CUP_SKIP = {"league_situation", "league_leader"}
 ERRORS = (FetchError, RetryableFetchError, ValueError, KeyError)
 
 
@@ -52,10 +70,14 @@ def collect(
     season_year: int,
     max_new: int | None = None,
     report: dict[str, int] | None = None,
+    feeders: tuple[str, ...] = (),  # páginas de las ligas que alimentan una copa por eliminación
 ) -> dict[str, list[dict[str, Any]]]:
     """Tablas de la liga para la temporada. `max_new`: tope de páginas de partido nuevas por corrida."""
     league = pd.next_data(client.get(pd.BASE_URL + path, use_cache=False).text())["data"]
     teams = _teams(league)
+    knockout = not teams and bool(feeders)
+    for feeder in feeders if knockout else ():
+        teams += _teams(pd.next_data(client.get(pd.BASE_URL + feeder).text())["data"])
     names = {t["id"]: t["name"] for t in teams if t.get("name")}
     ids = set(names)
     refs: dict[str, pd.GameRef] = {}
@@ -66,10 +88,13 @@ def collect(
             data = pd.next_data(client.get(url, use_cache=False).text())["data"]
         except ERRORS:
             continue
-        refs.update({r.game_id: r for r in pd.league_game_refs(data, season_year, ids)})
+        refs.update(
+            {r.game_id: r for r in pd.league_game_refs(data, season_year, ids, require_both=not knockout)}
+        )
         fixtures.update({g["ext_id"]: g for g in pd.upcoming_league_games(data, names)})
     queue, seen, games = deque(refs.values()), set(), []
     team_stats: dict[str, dict[str, dict[str, float]]] = {}
+    lines: list[dict[str, Any]] = []
     new = pending = 0
     while queue:
         ref = queue.popleft()
@@ -90,6 +115,16 @@ def collect(
         if game is not None:
             games.append(game)
             team_stats[game.ext_id] = {names[t]: v for t, v in pd.parse_team_stats(raw).items() if t in names}
+            pair = {game.home_team: game.away_team, game.away_team: game.home_team}
+            for line in pd.parse_player_lines(raw):
+                team = names.get(line.pop("team_id"))
+                if team in pair:
+                    base = {
+                        "source": pd.SOURCE,
+                        "ext_id": game.ext_id,
+                        "match_date": game.match_date.isoformat(),
+                    }
+                    lines.append({**base, "team_name": team, "opponent": pair[team], **line})
     if report is not None:
         report.update({"partidos": len(games), "pendientes": pending, "consultas_nuevas": new})
     return {
@@ -101,4 +136,5 @@ def collect(
         "league_fixture": sorted(fixtures.values(), key=lambda g: g["kickoff_at"]),
         "league_situation": league_situations.situations(games, season_year),
         "league_team_match": team_match_rows(games, team_stats),
+        "league_player_line": lines,
     }

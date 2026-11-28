@@ -474,3 +474,28 @@ def test_alternative_members_carry_their_stats(squad: list[dict[str, object]]) -
     member = next(a for a in out["alternatives"] if a["section"] == "externo")["members"][0]
     assert set(member["z"]) == set(similarity.KEYS)
     assert set(member["features"]) == set(similarity.KEYS)
+
+
+def test_predictor_backtests_every_league_game_and_export_tags_them() -> None:
+    from pipeline.export_parquet import league_prediction_rows
+
+    out = match_predictor.run(_league(), "Boca Juniors", "boca-juniors")
+    rows = out["league_predictions"]
+    assert len(rows) == out["run"]["metrics"]["evaluated"]  # todos los evaluados, no solo los de Boca
+    assert len({t for r in rows for t in (r["home_team"], r["away_team"])}) == 6
+    assert all(abs(r["p_home"] + r["p_draw"] + r["p_away"] - 1) < 1e-3 for r in rows)
+    results = [
+        {
+            "source": "promiedos",
+            "match_date": g.date,
+            "home_team": g.home,
+            "away_team": g.away,
+            "home_goals": g.home_goals,
+            "away_goals": g.away_goals,
+            "competition_uid": "uru-primera",
+            "country_code": "URU",
+        }
+        for g in _league()
+    ]
+    tagged = league_prediction_rows([*results, {**results[0], "source": "strikerapi"}])
+    assert len(tagged) == len(rows) and {r["competition_uid"] for r in tagged} == {"uru-primera"}

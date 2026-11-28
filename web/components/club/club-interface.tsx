@@ -3,12 +3,22 @@ import Link from 'next/link';
 import { ErrorNotice } from '@/components/error-notice';
 import { TeamTableView } from '@/components/team/team-table';
 import { getCatalog, getStatSets } from '@/lib/data/catalog';
-import { getClub, getClubPlayerMatches, getClubTeamMatches, getLeagueProfiles, type Club } from '@/lib/data/parquet';
+import {
+  getClub,
+  getClubPlayerLines,
+  getClubPlayerMatches,
+  getClubPredictions,
+  getClubTeamMatches,
+  getLeagueProfiles,
+  type Club,
+} from '@/lib/data/parquet';
 import { getLeagueClubs } from '@/lib/data/team';
 
+import { ClubBacktest } from './club-backtest';
 import { ClubSeasonTable } from './club-player-stats';
 import { ClubAlternatives, ClubScout } from './club-scout';
 import { type ClubSection, ClubSections } from './club-sections';
+import { SEASON } from '@/lib/season';
 
 // Cada interfaz de Boca, para cualquier otro club: las secciones de su ficha que corresponden y una
 // nota de lo que solo Boca tiene (el detalle por partido de jugadores y equipo, que para el resto de
@@ -28,7 +38,7 @@ const VIEWS: Record<ClubView, { title: string; sections: readonly ClubSection[];
     only: 'Las métricas propias por jugador (Mejoría, Potencial, impacto en cancha)',
   },
   situaciones: { title: 'Situaciones', sections: ['situaciones'], only: 'Las situaciones por evento del partido' },
-  predictor: { title: 'Predictor', sections: ['proximo', 'nivel'], only: 'El backtest y las pruebas de hipótesis' },
+  predictor: { title: 'Predictor', sections: ['proximo', 'nivel'], only: 'Las pruebas de hipótesis' },
   valor: { title: 'Valor', sections: ['valor'] },
   comparar: { title: 'Comparar', sections: [] },
   alternativas: { title: 'Alternativas', sections: [], only: 'Las duplas y los reemplazos dentro del plantel' },
@@ -80,7 +90,17 @@ async function TeamTable({ club }: { club: Club }) {
 async function SquadTotals({ club }: { club: Club }) {
   const rows = await getClubPlayerMatches(club.uid, club.name);
   if (!rows.ok) return <ErrorNotice code={rows.code} />;
-  return rows.data?.length ? <ClubSeasonTable uid={club.uid} rows={rows.data} /> : null;
+  if (rows.data?.length) return <ClubSeasonTable uid={club.uid} rows={rows.data} />;
+  // Sin el detalle de Bzzoiro ni ScoutingStats: minutos, goles y tarjetas de Promiedos.
+  const lines = await getClubPlayerLines(club.uid, club.name);
+  if (!lines.ok) return <ErrorNotice code={lines.code} />;
+  return lines.data.length ? <ClubSeasonTable uid={club.uid} rows={lines.data} link={false} /> : null;
+}
+
+async function Backtest({ club }: { club: Club }) {
+  const rows = await getClubPredictions(club.uid, club.name);
+  if (!rows.ok) return <ErrorNotice code={rows.code} />;
+  return <ClubBacktest name={club.name} rows={rows.data} />;
 }
 
 async function CompareForm({ club }: { club: Club }) {
@@ -159,18 +179,23 @@ export async function ClubInterface({ view, uid }: { view: ClubView; uid: string
           <span className="title-trace">{v.title}</span>
         </h1>
         <p className="mt-2 text-muted">
-          {club.name} · {club.country ?? 'Conmebol'} · temporada 2026 ·{' '}
+          {club.name} · {club.country ?? 'Conmebol'} · temporada {SEASON} ·{' '}
           <Link href={`/club/${club.uid}`} className="focus-ring underline">
             ficha completa
           </Link>{' '}
           ·{' '}
           <Link href="/elegir" className="focus-ring underline">
             cambiar de equipo
-          </Link>
+          </Link>{' '}
+          · {/* Ruta que devuelve un archivo: <a> y no <Link>, para que el navegador lo descargue. */}
+          <a href={`/club/${club.uid}/excel`} download className="focus-ring underline">
+            descargar Excel
+          </a>
         </p>
       </div>
       {view === 'equipo' ? <TeamTable club={club} /> : null}
       {view === 'jugadores' ? <SquadTotals club={club} /> : null}
+      {view === 'predictor' ? <Backtest club={club} /> : null}
       {view === 'comparar' ? <CompareForm club={club} /> : null}
       {view === 'alternativas' || view === 'ojeador' ? <LeagueView view={view} club={club} /> : null}
       {v.sections.length > 0 && shown.length === 0 ? (

@@ -20,6 +20,7 @@ import {
 import { nextSort, type SortState } from '@/lib/stats/sort';
 import { StatReading } from '@/components/stats/stat-reading';
 import { useGrowOnlyHeight, useHoverPreview } from '@/components/stats/use-hover-preview';
+import { SEASON } from '@/lib/season';
 
 const NAME_SORT = '__nombre';
 const POSITIONS = ['Todas', 'Arquero', 'Defensor', 'Mediocampista', 'Delantero'] as const;
@@ -640,8 +641,8 @@ export function PlayerMasterView({
       </div>
       <p className="flex items-center gap-2 text-xs text-muted">
         <InfoIcon size={14} aria-hidden="true" />
-        Minutos sin contar el descuento. Partidos oficiales de 2026. * = estimada (calculada con un supuesto). n/d = no
-        disponible en las fuentes gratuitas.
+        Minutos sin contar el descuento. Partidos oficiales de {SEASON}. * = estimada (calculada con un supuesto). n/d =
+        no disponible en las fuentes gratuitas.
       </p>
     </div>
   );

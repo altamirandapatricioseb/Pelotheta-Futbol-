@@ -365,3 +365,106 @@ def test_promiedos_team_stats_of_any_game_and_team_match_rows() -> None:
     # Si los minutos no cierran con el marcador, no hay tramos (no se adivinan).
     partial = game.model_copy(update={"home_goal_minutes": [10]})
     assert "goals_for_00_15" not in team_match_rows([partial], {})[0]["stats"]
+
+
+def test_promiedos_player_lines_for_both_teams() -> None:
+    lineup = lambda side, starting, bench: {  # noqa: E731
+        "team_num": side,
+        "starting": [{"name": n, "position": "Delantero"} for n in starting],
+        "bench": [{"name": n, "position": "Defensor"} for n in bench],
+    }
+    game = {
+        "teams": [{"id": "aa"}, {"id": "bb"}],
+        "events": [
+            {
+                "name": "Final",
+                "rows": [
+                    {"events": [{"type": 1, "time": "10'", "team": 1, "texts": ["Ana Gol", "Bea Pase"]}]},
+                    {"events": [{"type": 15, "time": "60'", "team": 2, "texts": ["Dan Entra", "Cai Sale"]}]},
+                    {"events": [{"type": 6, "time": "80'", "team": 1, "texts": ["Bea Pase"]}]},
+                ],
+            }
+        ],
+        "players": {
+            "lineups": {
+                "teams": [
+                    lineup(1, ["Ana Gol", "Bea Pase"], ["Nadie"]),
+                    lineup(2, ["Cai Sale"], ["Dan Entra"]),
+                ]
+            }
+        },
+    }
+    rows = {r["player_name"]: r for r in pd.parse_player_lines(game)}
+    assert set(rows) == {"Ana Gol", "Bea Pase", "Cai Sale", "Dan Entra"}  # el suplente que no entró no está
+    assert (rows["Ana Gol"]["goals"], rows["Bea Pase"]["goal_assist"], rows["Bea Pase"]["red_card"]) == (
+        1,
+        1,
+        1,
+    )
+    assert (
+        rows["Bea Pase"]["minutes_played"],
+        rows["Cai Sale"]["minutes_played"],
+        rows["Dan Entra"]["minutes_played"],
+    ) == (80, 60, 30)
+    assert rows["Dan Entra"]["started"] is False and rows["Dan Entra"]["team_id"] == "bb"
+
+
+def test_wikipedia_names_merge_a_prefix_that_never_met_the_longer_name() -> None:
+    from pipeline import league_wikipedia as lw
+    from sources import wikipedia_league as wl
+
+    g = lambda h, a: wl.WikiGame(1, date(2026, 3, 1), h, a, 1, 0, None)  # noqa: E731
+    names = lw.canonical_names(
+        [
+            g("Juan Pablo II", "Alianza"),
+            g("Juan Pablo II College", "Cusco"),
+            g("Juan Pablo II College", "Melgar"),
+            g("Universitario", "Universitario Sur"),
+            g("Universitario Sur", "Melgar"),
+        ]
+    )
+    assert names["Juan Pablo II"] == "Juan Pablo II College"
+    assert names["Universitario"] == "Universitario"  # se enfrentaron: son dos clubes
+
+
+def test_knockout_cup_refs_need_only_one_known_team() -> None:
+    row = lambda gid, a, b: {  # noqa: E731
+        "game": {
+            "id": gid,
+            "url_name": f"g-{gid}",
+            "start_time": "10-03-2026 21:00",
+            "teams": [{"id": a}, {"id": b}],
+        },
+        "values": [{"key": "result", "value": "2-1"}],
+    }
+    team = {"games": {"last": {"rows": [row("1", "aa", "bb"), row("2", "aa", "zz")]}}}
+    assert [r.game_id for r in pd.league_game_refs(team, 2026, {"aa", "bb"})] == ["1"]
+    both = pd.league_game_refs(team, 2026, {"aa", "bb"}, require_both=False)
+    assert [r.game_id for r in both] == ["1", "2"]  # el rival del ascenso también entra
+
+
+def test_sportspress_events_of_first_division_only() -> None:
+    from sources import sportspress as sp
+
+    leagues = sp.phase_leagues(
+        [
+            {"id": 1, "name": "Fase Regular Torneo Apertura 2026"},
+            {"id": 2, "name": "Liga Futve 2 2026"},
+            {"id": 3, "name": "Copa Venezuela 2026"},
+            {"id": 4, "name": "Fase Regular Torneo Apertura 2025"},
+        ],
+        2026,
+    )
+    assert leagues == {1: "Fase Regular Apertura"}
+    event = lambda lg, g1, g2: {  # noqa: E731
+        "date": "2026-03-01T18:00:00",
+        "leagues": [lg],
+        "teams": [10, 20],
+        "results": {"10": {"goals": g1}, "20": {"goals": g2}, "0": {"outcome": "x"}},
+    }
+    games = sp.parse_events(
+        [event(1, "2", "1"), event(2, "1", "0"), event(1, "", "")], {10: "A", 20: "B"}, leagues
+    )
+    assert [(ph, g.home_team, g.home_goals, g.away_goals) for ph, g in games] == [
+        ("Fase Regular Apertura", "A", 2, 1)
+    ]

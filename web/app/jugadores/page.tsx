@@ -11,10 +11,10 @@ import { getCompetitions, getPlayerMaster } from '@/lib/data/players';
 import { ErrorNotice } from '@/components/error-notice';
 import { ClubInterface } from '@/components/club/club-interface';
 import { getSelectedTeam } from '@/lib/selected-team';
+import { SEASON } from '@/lib/season';
 
 export const metadata: Metadata = {
-  description:
-    'Tabla maestra del plantel de Boca Juniors 2026: estadísticas por categoría, por 90 minutos, métricas propias y proyección.',
+  description: `Tabla maestra del plantel de Boca Juniors ${String(SEASON)}: estadísticas por categoría, por 90 minutos, métricas propias y proyección.`,
 };
 
 // Los parámetros de la URL vienen de afuera: se validan antes de usarlos (14.3).
@@ -67,7 +67,7 @@ export default async function JugadoresPage({ searchParams }: PageProps) {
           <h1 className="page-title">
             <span className="title-trace">Jugadores</span>
           </h1>
-          <p className="mt-2 text-muted">Plantel 2026 · partidos oficiales · una categoría por vez</p>
+          <p className="mt-2 text-muted">Plantel {SEASON} · partidos oficiales · una categoría por vez</p>
         </div>
         <ExcelDownloads />
         <nav aria-label="Competición" className="flex flex-wrap gap-2">

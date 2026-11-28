@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -136,3 +137,78 @@ def test_within_time_caps_by_budget_and_by_the_clock(monkeypatch) -> None:
     monkeypatch.setattr(ep, "_START", ep.time.monotonic() - 71 * 60)
     assert ep.within_time("bzzoiro", 50, 1.0) == 0  # pasado su minuto límite no baja nada nuevo
     assert ep.within_time("promiedos", 10_000, 3.5) < 10_000  # el reloj recorta un tope grande
+
+
+def test_results_take_the_official_table_names_and_the_last_pair_matches() -> None:
+    from pipeline.export_parquet import same_names_as_table
+
+    out = {
+        "league_standing": [
+            {"competition_uid": "ven-primera", "team_name": n}
+            for n in ("Metropolitanos", "Universidad Central")
+        ],
+        "league_result": [
+            {"competition_uid": "ven-primera", "home_team": "Metropolitanos FC", "away_team": "UCV FC"},
+        ],
+        "league_situation": [{"competition_uid": "ven-primera", "team_name": "UCV FC"}],
+    }
+    fixed = same_names_as_table(out)
+    assert (fixed["league_result"][0]["home_team"], fixed["league_result"][0]["away_team"]) == (
+        "Metropolitanos",
+        "Universidad Central",  # el único que sobra en cada lado
+    )
+    assert fixed["league_situation"][0]["team_name"] == "Universidad Central"
+
+
+def test_export_only_tables_never_go_to_supabase() -> None:
+    asked: list[str] = []
+
+    def supabase(view: str) -> list[dict[str, Any]]:
+        asked.append(view)
+        return [{"from": "supabase"}]
+
+    fetch = ex.supabase_fetch(
+        supabase,
+        {"league_fixture": [{"id": 1}]},
+        {"league_team_match": [{"id": 2}], "league_result": [{"id": 3}]},
+    )
+    for view in ex.EXPORT_ONLY_VIEWS:
+        fetch(view)
+    assert asked == []  # la de la corrida del 28-nov: league_team_match daba 404
+    assert fetch("league_team_match") == [{"id": 2}]
+    assert fetch("league_result") == [{"from": "supabase"}, {"id": 3}]
+
+
+def test_export_only_matches_the_supabase_views() -> None:
+    sql = "\n".join(p.read_text("utf-8") for p in Path("supabase/migrations").glob("*.sql"))
+    views = set(re.findall(r"create (?:or replace )?view api\.(\w+)", sql))
+    declared = {t.view for t in ex.TABLES}
+    assert declared - ex.EXPORT_ONLY_VIEWS <= views  # todo lo que se pide a Supabase existe
+    assert not ex.EXPORT_ONLY_VIEWS & views
+    assert declared >= ex.EXPORT_ONLY_VIEWS
+
+
+def test_past_its_minute_a_source_starts_no_new_league(monkeypatch) -> None:
+    from pipeline import league_promiedos as lpr
+
+    def collect(*_: Any, **__: Any) -> dict[str, list[dict[str, Any]]]:
+        raise AssertionError("no debía empezar otra liga")
+
+    monkeypatch.setattr(lpr, "collect", collect)
+    monkeypatch.setattr(ex, "_START", ex.time.monotonic() - 171 * 60)
+    assert ex.league_promiedos_rows() == {}
+    assert ex.league_fixture_rows() == [] and ex.league_situation_rows() == []
+    assert ex.out_of_time("bzzoiro", "x") and not ex.out_of_time("modelos", "x")
+    monkeypatch.setattr(ex, "_START", ex.time.monotonic() - 206 * 60)
+    games = [
+        {"source": "promiedos", "match_date": f"2026-03-{d:02d}", "home_team": "A", "away_team": "B",
+         "home_goals": 1, "away_goals": 0, "competition_uid": "uru-primera"}
+        for d in range(1, 29)
+    ]  # fmt: skip
+    assert ex.league_prediction_rows(games) == []  # pasado el de los modelos, tampoco backtest
+
+
+def test_every_phase_ends_before_the_workflow_timeout() -> None:
+    workflow = Path(".github/workflows/export.yml").read_text("utf-8")
+    timeout = int(re.search(r"timeout-minutes: (\d+)", workflow).group(1))
+    assert max(ex.PHASE_END_MINUTES.values()) + 30 <= timeout  # margen para Supabase, escribir y subir

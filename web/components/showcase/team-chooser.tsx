@@ -15,6 +15,7 @@ import { categoryAvailable, countryAvailable, resolveChoice, type Category, type
 import { TEAM_COOKIE } from '@/lib/team-cookie';
 
 import { InterfaceGrid } from './interface-cards';
+import { SEASON } from '@/lib/season';
 
 const EASE = [0.16, 1, 0.3, 1] as const;
 
@@ -98,7 +99,7 @@ export function TeamChooser({ countries }: { countries: readonly Country[] }) {
         <Tile
           key={t.slug}
           name={t.name}
-          meta="Temporada 2026"
+          meta={`Temporada ${String(SEASON)}`}
           href={`/elegir?pais=${c.slug}&categoria=${k.slug}&equipo=${t.slug}`}
           available={t.available}
         />
@@ -179,7 +180,7 @@ export function TeamChooser({ countries }: { countries: readonly Country[] }) {
                   <div>
                     <h1 className="show-title">{title}</h1>
                     <p className="text-muted mt-2">
-                      {category?.name}, {country?.name}. Temporada 2026, partidos oficiales.
+                      {category?.name}, {country?.name}. Temporada {SEASON}, partidos oficiales.
                     </p>
                   </div>
                 </div>

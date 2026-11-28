@@ -36,6 +36,7 @@ from pipeline.models import (
     PlayerProfileRecord,
     WeatherRecord,
 )
+from pipeline.season import SEASON_YEAR  # año en curso: cambia el 1 de febrero
 from sources import bzzoiro as bz
 from sources import elnine as en
 from sources import nofluffpicks as nfp
@@ -47,7 +48,6 @@ from sources import strikerapi as st
 from sources import wikipedia as wp
 from sources.http_client import ROOT, FetchError, PoliteClient, RetryableFetchError
 
-SEASON_YEAR = 2026
 LEAGUE_PATH = "/league/liga-profesional/hc"
 MAX_TEAM_PAGES = 80  # tope de seguridad: nunca más de ~4 minutos de requests de equipos
 MAX_GAME_PAGES = 120

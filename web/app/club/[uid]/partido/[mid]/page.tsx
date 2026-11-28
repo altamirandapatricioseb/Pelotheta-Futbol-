@@ -23,6 +23,7 @@ const score = (a: number | null, b: number | null) =>
 const SOURCES: Record<string, string> = {
   promiedos: 'Promiedos (promiedos.com.ar)',
   wikipedia: 'Wikipedia (CC BY-SA)',
+  comunidadfutve: 'Comunidad FUTVE (comunidadfutve.com)',
 };
 
 async function load({ params }: PageProps) {

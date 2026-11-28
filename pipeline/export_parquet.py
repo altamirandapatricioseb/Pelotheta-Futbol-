@@ -37,6 +37,8 @@ import httpx
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from pipeline.season import SEASON_YEAR
+
 SCHEMA_VERSION = 1
 TIMEOUT = 60
 PAGE = 1000
@@ -47,6 +49,7 @@ OPEN_SOURCES = {
     "siempre y cuando sea citada su fuente»",
     "transfermarkt_datasets": "transfermarkt-datasets (CC0)",
     "wikipedia": "Wikipedia (CC BY-SA 4.0)",
+    "comunidadfutve": "Comunidad FUTVE (comunidadfutve.com): resultados de la Liga FUTVE, citando la fuente",
     "wikidata": "Wikidata (CC0)",
     "openfootball": "OpenFootball (CC0)",
     "pelotheta": "Cálculo propio de Pelotheta Θ",
@@ -105,6 +108,11 @@ TABLES = [
     Table("league_player_profile", "liga", "abierta", "Percentiles por posición: cálculo propio"),
     Table("league_fixture", "liga", "abierta", "Próximos partidos de la liga (Promiedos)"),
     Table("league_team_match", "liga", "abierta", "Estadísticas de equipo por partido (Promiedos)"),
+    Table("league_prediction", "liga", "abierta", "Backtest del predictor: modelo propio"),
+    Table("league_player_projection", "liga", "abierta", "Rendimiento, Mejoría y Potencial: cálculo propio"),
+    Table(
+        "league_player_line", "liga", "abierta", "Minutos, goles y tarjetas por jugador y partido (Promiedos)"
+    ),
     Table(
         "league_situation",
         "liga",
@@ -123,6 +131,16 @@ TABLES = [
 ]
 # Tablas que no son vistas de Supabase: las arma `pipeline.league_players` desde Bzzoiro.
 LEAGUE_PLAYER_VIEWS = {"league_player_match", "league_player_profile"}
+# Las que arma solo el exportador (fuentes web y cálculos propios): pedirlas a Supabase da 404.
+EXPORT_ONLY_VIEWS = LEAGUE_PLAYER_VIEWS | {
+    "league_fixture",
+    "league_team_match",
+    "league_prediction",
+    "league_player_projection",
+    "league_player_line",
+    "league_situation",
+    "league_market_value",
+}
 BY_VIEW = {t.view: t for t in TABLES}
 
 Fetch = Callable[[str], list[dict[str, Any]]]
@@ -309,17 +327,60 @@ def push(out: Path, public_repo: str, private_repo: str | None, token: str) -> N
         )
 
 
-# El workflow corta a los 240 minutos: cada fuente baja páginas nuevas solo hasta su minuto límite desde
-# el arranque y deja el resto para la próxima corrida. Con topes por cantidad, una corrida lenta (la del
-# 26-nov) llegó al corte sin subir nada. Lo que queda después de Promiedos es para Supabase y la subida.
-PHASE_END_MINUTES = {"bzzoiro": 70, "scoutingstats": 110, "promiedos": 170}
+# El workflow corta a los 240 minutos: cada fase trabaja solo hasta su minuto límite desde el arranque
+# (no empieza ligas nuevas ni baja partidos nuevos) y deja el resto para la próxima corrida. Con topes
+# por cantidad, una corrida lenta (la del 26-nov) llegó al corte sin subir nada. Los 35 minutos que
+# quedan después de los modelos son para Supabase, escribir los Parquet y subirlos.
+PHASE_END_MINUTES = {
+    "bzzoiro": 70,
+    "scoutingstats": 110,
+    "promiedos": 170,
+    "wikipedia": 185,
+    "mercado": 195,
+    "modelos": 205,
+}
 _START = time.monotonic()
+
+
+def time_left(phase: str) -> float:
+    """Segundos que le quedan a la fase hasta su minuto límite."""
+    return _START + PHASE_END_MINUTES[phase] * 60 - time.monotonic()
 
 
 def within_time(source: str, budget: int, seconds_each: float) -> int:
     """Páginas nuevas que entran en el tiempo que le queda a la fuente, sin pasar su tope."""
-    left = _START + PHASE_END_MINUTES[source] * 60 - time.monotonic()
-    return max(0, min(budget, int(left / seconds_each)))
+    return max(0, min(budget, int(time_left(source) / seconds_each)))
+
+
+def out_of_time(phase: str, uid: str) -> bool:
+    """Pasado el minuto límite de la fase no se empieza otra liga: queda para la próxima corrida."""
+    if time_left(phase) > 0:
+        return False
+    print(f"{uid}: sin tiempo para {phase}, queda para la próxima corrida.", file=sys.stderr)
+    return True
+
+
+def timed(phase: str, step: Callable[[], Any]) -> Any:
+    """Corre una fase y deja en stderr cuánto tardó y en qué minuto de la corrida terminó."""
+    began = time.monotonic()
+    result = step()
+    now = time.monotonic()
+    print(f"Fase {phase}: {(now - began) / 60:.1f} min (minuto {(now - _START) / 60:.0f})", file=sys.stderr)
+    return result
+
+
+def supabase_fetch(
+    supabase: Fetch,
+    league_rows: dict[str, list[dict[str, Any]]],
+    other_leagues: dict[str, list[dict[str, Any]]],
+) -> Fetch:
+    """Filas de cada tabla: las vistas de Supabase o lo armado acá, más lo de las otras ligas."""
+
+    def fetch(view: str) -> list[dict[str, Any]]:
+        own = view in league_rows or view in EXPORT_ONLY_VIEWS
+        return (league_rows.get(view, []) if own else supabase(view)) + other_leagues.get(view, [])
+
+    return fetch
 
 
 # Tope de consultas nuevas a Bzzoiro por exportación: la cuota es de 7 500 por día y la corrida diaria
@@ -327,7 +388,7 @@ def within_time(source: str, budget: int, seconds_each: float) -> int:
 BZZOIRO_BUDGET = 3000
 
 
-def league_player_rows(season_year: int = 2026) -> dict[str, list[dict[str, Any]]]:
+def league_player_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict[str, Any]]]:
     """Crudo y perfiles de jugadores de todas las competiciones de Bzzoiro en la Conmebol (etapa 5j-2).
 
     Cada fila lleva su país y su competición: el exportador la guarda en su liga. Los percentiles se
@@ -342,6 +403,8 @@ def league_player_rows(season_year: int = 2026) -> dict[str, list[dict[str, Any]
         return out
     client, budget = bz.BzzoiroClient(api_key=key), BZZOIRO_BUDGET
     for uid, league_id in bz.LEAGUES.items():
+        if out_of_time("bzzoiro", uid):
+            continue
         report: dict[str, int] = {}
         try:
             raw = lp.collect(
@@ -363,7 +426,7 @@ def league_player_rows(season_year: int = 2026) -> dict[str, list[dict[str, Any]
 SCOUTING_BUDGET = 600
 
 
-def league_scouting_rows(season_year: int = 2026) -> dict[str, list[dict[str, Any]]]:
+def league_scouting_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict[str, Any]]]:
     """Crudo y perfiles de las ligas que solo cubre ScoutingStats (etapa 5j-3), con país y liga."""
     from pipeline import league_players as lp
     from pipeline import league_scouting as ls
@@ -374,6 +437,8 @@ def league_scouting_rows(season_year: int = 2026) -> dict[str, list[dict[str, An
     budget = SCOUTING_BUDGET
     with PoliteClient(ss.SOURCE) as client:
         for uid, (path, slug) in ss.LEAGUES.items():
+            if out_of_time("scoutingstats", uid):
+                continue
             report: dict[str, int] = {}
             try:
                 raw = ls.collect(
@@ -403,7 +468,7 @@ def league_scouting_rows(season_year: int = 2026) -> dict[str, list[dict[str, An
 PROMIEDOS_BUDGET = 1500
 
 
-def league_promiedos_rows(season_year: int = 2026) -> dict[str, list[dict[str, Any]]]:
+def league_promiedos_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict[str, Any]]]:
     """Resultados, tablas, líderes, próximos partidos y situaciones de las demás ligas que publica
     Promiedos (etapa 5j-4), con país y liga en cada fila. Una liga que falla no frena a las otras."""
     from pipeline import league_promiedos as lpr
@@ -414,6 +479,8 @@ def league_promiedos_rows(season_year: int = 2026) -> dict[str, list[dict[str, A
     budget = PROMIEDOS_BUDGET
     with PoliteClient(pd.SOURCE) as client:
         for uid, (path, league_id) in lpr.LEAGUES.items():
+            if out_of_time("promiedos", uid):
+                continue
             report: dict[str, int] = {}
             try:
                 tables = lpr.collect(
@@ -423,6 +490,7 @@ def league_promiedos_rows(season_year: int = 2026) -> dict[str, list[dict[str, A
                     season_year,
                     max_new=within_time("promiedos", budget, 3.5),
                     report=report,
+                    feeders=tuple(lpr.LEAGUES[f][0] for f in lpr.FEEDERS.get(uid, [])),
                 )
             except lpr.ERRORS as exc:
                 print(f"Aviso: Promiedos no respondió en {uid} ({exc}).", file=sys.stderr)
@@ -436,11 +504,13 @@ def league_promiedos_rows(season_year: int = 2026) -> dict[str, list[dict[str, A
             for view, rows in tables.items():
                 if uid == FOCUS_LEAGUE and view != "league_team_match":
                     continue  # el resto de la Liga Profesional ya sale de Supabase
+                if uid in lpr.CUPS and view in lpr.CUP_SKIP:
+                    continue
                 out.setdefault(view, []).extend({**r, **tag} for r in rows)
     return out
 
 
-def league_wikipedia_rows(season_year: int = 2026) -> dict[str, list[dict[str, Any]]]:
+def league_wikipedia_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict[str, Any]]]:
     """Lo que publica Wikipedia de las ligas sin otra fuente abierta, con país y liga en cada fila:
     resultados, tabla calculada y situaciones (Bolivia y Ecuador, 5j-7 y 5j-9) y la tabla oficial
     (Perú, Venezuela y Brasil B, 5j-12). Una liga que falla no frena a las otras."""
@@ -450,8 +520,14 @@ def league_wikipedia_rows(season_year: int = 2026) -> dict[str, list[dict[str, A
 
     out: dict[str, list[dict[str, Any]]] = {}
     with PoliteClient(wl.SOURCE) as client:
-        jobs = [(uid, lw.collect) for uid in lw.LEAGUES] + [(uid, lw.collect_tables) for uid in lw.EN_TABLES]
+        jobs = (
+            [(uid, lw.collect) for uid in lw.LEAGUES]
+            + [(uid, lw.collect_tables) for uid in lw.EN_TABLES]
+            + [(uid, lw.collect_sportspress) for uid in lw.SPORTSPRESS]
+        )
         for uid, collect in jobs:
+            if out_of_time("wikipedia", uid):
+                continue
             try:
                 tables = collect(client, uid, season_year)
             except lw.ERRORS as exc:
@@ -460,6 +536,24 @@ def league_wikipedia_rows(season_year: int = 2026) -> dict[str, list[dict[str, A
             tag = {"country_code": uid[:3].upper(), "competition_uid": uid}
             for view, rows in tables.items():
                 out.setdefault(view, []).extend({**r, **tag} for r in rows)
+    return same_names_as_table(out)
+
+
+def same_names_as_table(out: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """Resultados y situaciones con el nombre de cada club en la tabla oficial de su liga, cuando
+    vienen de otra fuente («Metropolitanos FC» → «Metropolitanos»): un club, una ficha."""
+    targets: dict[Any, set[str]] = defaultdict(set)
+    for r in out.get("league_standing", []):
+        targets[r["competition_uid"]].add(r["team_name"])
+    names: dict[Any, set[str]] = defaultdict(set)
+    for r in out.get("league_result", []):
+        names[r["competition_uid"]].update((r["home_team"], r["away_team"]))
+    alias = {uid: match_club_names(names[uid], targets[uid]) for uid in names if uid in targets}
+    for view, cols in (("league_result", ("home_team", "away_team")), ("league_situation", ("team_name",))):
+        out[view] = [
+            {**r, **{c: alias.get(r["competition_uid"], {}).get(r[c], r[c]) for c in cols}}
+            for r in out.get(view, [])
+        ]
     return out
 
 
@@ -493,6 +587,11 @@ def match_club_names(names: Iterable[str], targets: Iterable[str]) -> dict[str, 
     for _, name, target in sorted(pairs, reverse=True):
         if name not in out and target not in out.values():
             out[name] = target
+    # Si en la liga sobra un solo nombre y un solo club («UCV FC» y «Universidad Central»), son el mismo.
+    left_names = set(names) - set(out)
+    left_targets = set(targets) - set(out.values())
+    if len(left_names) == 1 and len(left_targets) == 1:
+        out[left_names.pop()] = left_targets.pop()
     return out
 
 
@@ -518,6 +617,76 @@ def unify_club_names(rows: list[dict[str, Any]], standings: list[dict[str, Any]]
     ]
 
 
+def league_projection_rows(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rendimiento, Mejoría y Potencial (sección 6.1) de cada jugador de cada liga, contra los de su
+    posición en el resto de la liga, igual que los de Boca. Se publica el índice, no el crudo."""
+    from pipeline import projection_data as pdat
+
+    by_league: dict[tuple[Any, Any], list[dict[str, Any]]] = defaultdict(list)
+    for r in raw:
+        uid = r.get("competition_uid") or ""
+        if "-copa-" not in uid and "eliminatorias" not in uid and r.get("team_name"):
+            by_league[(uid, r.get("country_code"))].append(r)
+    out: list[dict[str, Any]] = []
+    for (uid, country), rows in by_league.items():
+        if out_of_time("modelos", uid):
+            continue
+        # Los ids de ScoutingStats son texto («ss123»): se numeran para el cálculo y se devuelven.
+        ids = {pid: i for i, pid in enumerate(sorted({str(r["player_id"]) for r in rows}), start=1)}
+        back = {i: pid for pid, i in ids.items()}
+        numbered = [{**r, "player_id": ids[str(r["player_id"])]} for r in rows]
+        for team in sorted({r["team_name"] for r in rows}):
+            own = [r for r in numbered if r["team_name"] == team]
+            matches = len({r["event_id"] for r in own})
+            players = pdat.league_seasons(own, exclude_team="")
+            others = pdat.league_seasons(numbered, exclude_team=team)
+            out += [
+                {
+                    "player_id": back[-row["entity_id"]],
+                    "team_name": team,
+                    "stat_id": row["stat_id"],
+                    "value": row["value"],
+                    "competition_uid": uid,
+                    "country_code": country,
+                }
+                for row in pdat.projection_rows(players, matches, others)
+            ]
+    return out
+
+
+def league_prediction_rows(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Backtest del predictor en cada liga (5k-6): cada partido pronosticado solo con los anteriores,
+    con el mismo modelo que la web. Sin columna `source`: es cálculo propio y se publica."""
+    from pipeline import match_predictor as mp
+    from pipeline import metrics as m
+
+    by_league: dict[tuple[str, str], list[m.Game]] = defaultdict(list)
+    for r in results:
+        if r.get("source") not in ("promiedos", "wikipedia") or r.get("home_goals") is None:
+            continue
+        uid = r.get("competition_uid") or FOCUS_LEAGUE
+        if "-copa-" in uid or r.get("away_goals") is None:
+            continue  # en las copas los equipos no se cruzan lo suficiente para el modelo de liga
+        game = m.Game(
+            str(r["match_date"])[:10],
+            r["home_team"],
+            r["away_team"],
+            int(r["home_goals"]),
+            int(r["away_goals"]),
+        )
+        by_league[(uid, r.get("country_code") or COUNTRY)].append(game)
+    out: list[dict[str, Any]] = []
+    for (uid, country), games in by_league.items():
+        if len(games) < mp.MIN_TRAIN or out_of_time("modelos", uid):
+            continue
+        run = mp.run(games, games[0].home, "liga")
+        out += [
+            {**row, "competition_uid": uid, "country_code": country}
+            for row in run.get("league_predictions", [])
+        ]
+    return out
+
+
 def league_value_rows(club_names: list[str], today: date | None = None) -> list[dict[str, Any]]:
     """Valor real (transfermarkt-datasets, CC0) y esperado por el modelo propio de cada jugador de la
     liga, con el club en el nombre de la tabla de Promiedos (el de las fichas). Vacío si falla la fuente."""
@@ -526,6 +695,8 @@ def league_value_rows(club_names: list[str], today: date | None = None) -> list[
     from sources.http_client import FetchError, PoliteClient, RetryableFetchError
 
     today = today or date.today()
+    if out_of_time("mercado", "valor de mercado"):
+        return []
     try:
         with PoliteClient(source=tmd.SOURCE) as client:
             dataset = tmd.fetch(client, today)
@@ -544,11 +715,13 @@ def league_situation_rows(season_year: int | None = None) -> list[dict[str, Any]
     """Situaciones de los clubes de la liga con los partidos de Promiedos (los mismos que recorre la
     corrida diaria; en caché salvo las páginas de equipo). Vacío si Promiedos falla."""
     from pipeline import league_situations
-    from pipeline.run import SEASON_YEAR, crawl
+    from pipeline.run import crawl
     from sources import promiedos as pd
     from sources.http_client import FetchError, PoliteClient, RetryableFetchError
 
     season = season_year or SEASON_YEAR
+    if out_of_time("promiedos", "situaciones de la liga"):
+        return []
     try:
         with PoliteClient(pd.SOURCE) as client:
             league_games = crawl(client, season)[5]
@@ -566,6 +739,8 @@ def league_fixture_rows() -> list[dict[str, Any]]:
     from sources.http_client import FetchError, PoliteClient, RetryableFetchError
 
     seen: dict[str, dict[str, Any]] = {}
+    if out_of_time("promiedos", "próximos partidos"):
+        return []
     try:
         with PoliteClient(pd.SOURCE) as client:
             league = pd.next_data(client.get(pd.BASE_URL + LEAGUE_PATH, use_cache=False).text())["data"]
@@ -593,28 +768,32 @@ def main(argv: list[str] | None = None) -> int:
         print("Faltan SUPABASE_URL o la clave secreta.", file=sys.stderr)
         return 2
     out = Path(args.out)
-    bzzoiro, scouting = league_player_rows(), league_scouting_rows()
+    bzzoiro = timed("Bzzoiro", league_player_rows)
+    scouting = timed("ScoutingStats", league_scouting_rows)
     league_rows = {
         **{v: bzzoiro[v] + scouting[v] for v in LEAGUE_PLAYER_VIEWS},
-        "league_fixture": league_fixture_rows(),
-        "league_situation": league_situation_rows(),
+        "league_fixture": timed("próximos partidos", league_fixture_rows),
+        "league_situation": timed("situaciones", league_situation_rows),
     }
 
     # Las demás ligas de Promiedos (etapa 5j-4) se suman a las tablas de liga de la Liga Profesional.
-    other_leagues = league_promiedos_rows()
-    for view, rows in league_wikipedia_rows().items():
+    other_leagues = timed("Promiedos", league_promiedos_rows)
+    for view, rows in timed("Wikipedia", league_wikipedia_rows).items():
         other_leagues.setdefault(view, []).extend(rows)
     for view in LEAGUE_PLAYER_VIEWS:
         league_rows[view] = unify_club_names(league_rows[view], other_leagues.get("league_standing", []))
 
-    def fetch(view: str) -> list[dict[str, Any]]:
-        base = league_rows[view] if view in league_rows else fetch_view(url, key, client, view)
-        return base + other_leagues.get(view, [])
-
     with httpx.Client(timeout=TIMEOUT) as client:
+        fetch = supabase_fetch(lambda view: fetch_view(url, key, client, view), league_rows, other_leagues)
         clubs = sorted({r["team_name"] for r in fetch("league_standing") if r.get("team_name")})
-        league_rows["league_market_value"] = league_value_rows(clubs)
-        manifests = export(fetch, out)
+        league_rows["league_prediction"] = timed(
+            "backtest", lambda: league_prediction_rows(fetch("league_result"))
+        )
+        league_rows["league_player_projection"] = timed(
+            "proyecciones", lambda: league_projection_rows(league_rows["league_player_match"])
+        )
+        league_rows["league_market_value"] = timed("valor de mercado", lambda: league_value_rows(clubs))
+        manifests = timed("Supabase y Parquet", lambda: export(fetch, out))
     for visibility, manifest in manifests.items():
         total = sum(f["bytes"] for f in manifest["archivos"])
         print(f"{visibility}: {len(manifest['archivos'])} archivos, {total / 1024:.0f} KB")
@@ -623,7 +802,9 @@ def main(argv: list[str] | None = None) -> int:
         if not (token and repo):
             print("Faltan HF_TOKEN o HF_DATASET_REPO.", file=sys.stderr)
             return 2
-        push(out, repo, os.environ.get("HF_PRIVATE_DATASET_REPO") or None, token)
+        timed(
+            "Hugging Face", lambda: push(out, repo, os.environ.get("HF_PRIVATE_DATASET_REPO") or None, token)
+        )
     return 0
 
 

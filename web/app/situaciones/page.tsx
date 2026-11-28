@@ -7,10 +7,10 @@ import { getSituations } from '@/lib/data/situations';
 import { ErrorNotice } from '@/components/error-notice';
 import { ClubInterface } from '@/components/club/club-interface';
 import { getSelectedTeam } from '@/lib/selected-team';
+import { SEASON } from '@/lib/season';
 
 export const metadata: Metadata = {
-  description:
-    'Más de 100 situaciones de partido de Boca Juniors 2026: qué pasa cuando empieza perdiendo, cuando convierte primero, con uno menos o según el rival.',
+  description: `Más de 100 situaciones de partido de Boca Juniors ${String(SEASON)}: qué pasa cuando empieza perdiendo, cuando convierte primero, con uno menos o según el rival.`,
 };
 
 export default async function Page() {

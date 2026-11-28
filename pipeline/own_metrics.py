@@ -28,6 +28,7 @@ from pipeline import catalog, load
 from pipeline import metrics as m
 from pipeline import projection as pj
 from pipeline import projection_data as pdata
+from pipeline.season import SEASON_YEAR
 
 PAGE = 1000
 # Mínimo de minutos para entrar en el nivel de reemplazo de NR relativo (sección 6, configurable).
@@ -179,7 +180,7 @@ def team_match_values(inp: Inputs) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     pre, history = _elo_timeline(inp.league_games)
     boca = _norm(inp.boca_name)
-    league_2026 = [g for g in inp.league_games if g.date >= "2026"]
+    league_2026 = [g for g in inp.league_games if g.date >= str(SEASON_YEAR)]
     draw_rate = (
         sum(g.home_goals == g.away_goals for g in league_2026) / len(league_2026) if league_2026 else 0.25
     )
@@ -443,8 +444,8 @@ def _replacement(
 
 
 def _league_goals_per_team(games: list[m.Game]) -> float:
-    """L: goles promedio por equipo y partido en la liga 2026 (para EWA y ELA)."""
-    current = [g for g in games if g.date >= "2026"]
+    """L: goles promedio por equipo y partido en la liga de la temporada en curso (para EWA y ELA)."""
+    current = [g for g in games if g.date >= str(SEASON_YEAR)]
     return sum(g.home_goals + g.away_goals for g in current) / (2 * len(current)) if current else 1.2
 
 
@@ -638,10 +639,15 @@ def fetch_inputs(url: str, key: str) -> Inputs:
             url,
             key,
             client,
-            {"season": "eq.2026"},
+            {"season": f"eq.{SEASON_YEAR}"},
         )
         refs = _fetch(
-            "referee_stats", "referee,season,yellow_per_game", url, key, client, {"season": "eq.2026"}
+            "referee_stats",
+            "referee,season,yellow_per_game",
+            url,
+            key,
+            client,
+            {"season": f"eq.{SEASON_YEAR}"},
         )
     table = [
         (s["team_name"], m.TableRow(s["played"], s["goals_for"], s["goals_against"], s["points"]), s["rank"])

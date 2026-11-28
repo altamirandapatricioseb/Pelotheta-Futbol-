@@ -35,6 +35,17 @@ afterEach(() => {
 });
 
 describe('archivo abierto en Parquet', () => {
+  it('suma los partidos de copa del club sin meter al rival extranjero en el índice del país', async () => {
+    serveFixtures();
+    const result = await getClub('arg-club-b');
+    if (!result.ok || !result.data) throw new Error('sin ficha');
+    expect(result.data.matches.find((m) => m.opponent === 'Extranjero FC')?.competition).toBe(
+      'Copa Libertadores · Fase de grupos',
+    );
+    const clubs = await listClubs('ARG');
+    expect(clubs.ok && clubs.data.some((c) => c.name === 'Extranjero FC')).toBe(false);
+  });
+
   it('lee el crudo por jugador del dataset privado solo con token, con el rival del mismo partido', async () => {
     serveFixtures();
     vi.stubEnv('HF_TOKEN', '');

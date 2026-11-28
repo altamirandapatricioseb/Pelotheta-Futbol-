@@ -15,10 +15,10 @@ import { CURRENT_TEAM } from '@/config/teams';
 import { getStatTests } from '@/lib/data/models';
 import { ClubInterface } from '@/components/club/club-interface';
 import { getSelectedTeam } from '@/lib/selected-team';
+import { SEASON } from '@/lib/season';
 
 export const metadata: Metadata = {
-  description:
-    'Tablas de Boca Juniors 2026 por categoría: resultados, goles, remates, xG, posesión, defensa, balón parado, tramos y rachas.',
+  description: `Tablas de Boca Juniors ${String(SEASON)} por categoría: resultados, goles, remates, xG, posesión, defensa, balón parado, tramos y rachas.`,
 };
 
 // Los parámetros de la URL vienen de afuera: se validan contra listas cerradas (14.3).
@@ -58,7 +58,7 @@ export default async function EquipoPage({ searchParams }: PageProps) {
             <span className="title-trace">Equipo</span>
           </h1>
           <p className="mt-2 text-muted">
-            Boca Juniors 2026 · partidos oficiales · una categoría por vez ·{' '}
+            Boca Juniors {SEASON} · partidos oficiales · una categoría por vez ·{' '}
             <Link href="/club/arg-boca-juniors" className="focus-ring underline">
               ficha con datos abiertos
             </Link>

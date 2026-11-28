@@ -1,0 +1,63 @@
+# Respaldo anual (etapa 8c): el 2 de febrero, un día después del cambio de temporada
+# (pipeline/season.py), guarda la temporada que cerró del dataset público de Hugging Face en un ítem
+# de Internet Archive (público y permanente) y en un release de GitHub; el privado va cifrado y solo
+# al release. Necesita IA_ACCESS_KEY e IA_SECRET_KEY (de archive.org/account/s3.php, las carga el
+# dueño): sin ellas no sube nada. A mano, «subir» apagado solo arma los archivos y prueba las claves.
+name: Respaldo anual
+
+on:
+  schedule:
+    - cron: '17 11 2 2 *'
+  workflow_dispatch:
+    inputs:
+      temporada:
+        description: 'Temporada a respaldar (vacío: la que cerró)'
+        required: false
+      subir:
+        description: 'Subir a Internet Archive y al release (si no, solo prueba)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: archive
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write  # crear el release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      - name: Temporada
+        id: season
+        env:
+          INPUT: ${{ inputs.temporada }}
+        run: echo "year=${INPUT:-$(uv run python -c 'from pipeline.season import current_season; print(current_season() - 1)')}" >> "$GITHUB_OUTPUT"
+      - name: Armar y subir a Internet Archive
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_DATASET_REPO: ${{ secrets.HF_DATASET_REPO }}
+          HF_PRIVATE_DATASET_REPO: ${{ secrets.HF_PRIVATE_DATASET_REPO }}
+          IA_ACCESS_KEY: ${{ secrets.IA_ACCESS_KEY }}
+          IA_SECRET_KEY: ${{ secrets.IA_SECRET_KEY }}
+          UPLOAD: ${{ github.event_name == 'schedule' || inputs.subir }}
+        run: >-
+          uv run --with pyrage==1.2.5 python -m scripts.archive --out respaldo
+          --season "${{ steps.season.outputs.year }}" $([ "$UPLOAD" = true ] && echo --upload)
+      - name: Release de GitHub
+        if: github.event_name == 'schedule' || inputs.subir
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: respaldo-${{ steps.season.outputs.year }}
+          ITEM: https://archive.org/details/pelotheta-futbol-${{ steps.season.outputs.year }}
+        run: |
+          gh release upload "$TAG" respaldo/pelotheta-futbol-* --clobber || gh release create "$TAG" respaldo/pelotheta-futbol-* \
+            --title "Respaldo de la temporada ${TAG#respaldo-}" \
+            --notes "Dataset público de la temporada (.tar) y el privado cifrado con age (.tar.age, se abre con la clave del dueño). También en $ITEM"

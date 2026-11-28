@@ -105,6 +105,7 @@ TABLES = [
     Table("league_player_profile", "liga", "abierta", "Percentiles por posición: cálculo propio"),
     Table("league_fixture", "liga", "abierta", "Próximos partidos de la liga (Promiedos)"),
     Table("league_team_match", "liga", "abierta", "Estadísticas de equipo por partido (Promiedos)"),
+    Table("league_prediction", "liga", "abierta", "Backtest del predictor: modelo propio"),
     Table(
         "league_situation",
         "liga",
@@ -520,6 +521,39 @@ def unify_club_names(rows: list[dict[str, Any]], standings: list[dict[str, Any]]
     ]
 
 
+def league_prediction_rows(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Backtest del predictor en cada liga (5k-6): cada partido pronosticado solo con los anteriores,
+    con el mismo modelo que la web. Sin columna `source`: es cálculo propio y se publica."""
+    from pipeline import match_predictor as mp
+    from pipeline import metrics as m
+
+    by_league: dict[tuple[str, str], list[m.Game]] = defaultdict(list)
+    for r in results:
+        if r.get("source") not in ("promiedos", "wikipedia") or r.get("home_goals") is None:
+            continue
+        uid = r.get("competition_uid") or FOCUS_LEAGUE
+        if uid.startswith("csa-") or r.get("away_goals") is None:
+            continue  # en las copas los equipos no se cruzan lo suficiente para el modelo de liga
+        game = m.Game(
+            str(r["match_date"])[:10],
+            r["home_team"],
+            r["away_team"],
+            int(r["home_goals"]),
+            int(r["away_goals"]),
+        )
+        by_league[(uid, r.get("country_code") or COUNTRY)].append(game)
+    out: list[dict[str, Any]] = []
+    for (uid, country), games in by_league.items():
+        if len(games) < mp.MIN_TRAIN:
+            continue
+        run = mp.run(games, games[0].home, "liga")
+        out += [
+            {**row, "competition_uid": uid, "country_code": country}
+            for row in run.get("league_predictions", [])
+        ]
+    return out
+
+
 def league_value_rows(club_names: list[str], today: date | None = None) -> list[dict[str, Any]]:
     """Valor real (transfermarkt-datasets, CC0) y esperado por el modelo propio de cada jugador de la
     liga, con el club en el nombre de la tabla de Promiedos (el de las fichas). Vacío si falla la fuente."""
@@ -615,6 +649,7 @@ def main(argv: list[str] | None = None) -> int:
 
     with httpx.Client(timeout=TIMEOUT) as client:
         clubs = sorted({r["team_name"] for r in fetch("league_standing") if r.get("team_name")})
+        league_rows["league_prediction"] = league_prediction_rows(fetch("league_result"))
         league_rows["league_market_value"] = league_value_rows(clubs)
         manifests = export(fetch, out)
     for visibility, manifest in manifests.items():

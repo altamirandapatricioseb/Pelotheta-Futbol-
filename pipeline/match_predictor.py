@@ -705,6 +705,26 @@ def run(
         if key in (norm(pr.game.home), norm(pr.game.away))
     ]
     metrics = {key2: v for key2, v in chosen.items() if key2 != "rows"}
+    # El mismo backtest para todos los partidos de la liga, sin matriz (5k-6: el predictor de cada club).
+    league_predictions = [
+        {
+            "match_date": pr.game.date,
+            "home_team": pr.game.home,
+            "away_team": pr.game.away,
+            "lambda_home": round(lams[0], 3),
+            "lambda_away": round(lams[1], 3),
+            **dict(
+                zip(
+                    ("p_home", "p_draw", "p_away"),
+                    (round(p, 4) for p in outcome_probs(score_matrix(*lams))),
+                    strict=True,
+                )
+            ),
+            "actual_home": pr.game.home_goals,
+            "actual_away": pr.game.away_goals,
+        }
+        for pr, lams in chosen["rows"]
+    ]
     return {
         "run": {
             "model": "predictor_partido",
@@ -761,6 +781,7 @@ def run(
             "message": None if key in model.teams else f"{team} no aparece en los resultados de la liga.",
         },
         "predictions": backtest_rows,
+        "league_predictions": league_predictions,
         "strengths": strengths,
         "tests": stat_tests([g for g in games if g.date[:4] == season], team),
     }

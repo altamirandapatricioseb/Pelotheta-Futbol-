@@ -791,3 +791,35 @@ export async function getClubPlayerMatches(
     return failure(cause);
   }
 }
+
+const predictionSchema = z.object({
+  match_date: z.string(),
+  home_team: z.string(),
+  away_team: z.string(),
+  p_home: num,
+  p_draw: num,
+  p_away: num,
+  actual_home: num,
+  actual_away: num,
+});
+export type LeaguePrediction = z.infer<typeof predictionSchema>;
+
+/** Backtest del predictor en los partidos de liga de un club (5k-6), del más reciente al más viejo. */
+export async function getClubPredictions(uid: string, name: string): Promise<ArchiveResult<LeaguePrediction[]>> {
+  try {
+    const manifest = await getManifest();
+    const files = manifest.archivos.filter(
+      (f) => f.tabla === 'league_prediction' && inScope(f.ruta, uid.slice(0, 3).toUpperCase(), false),
+    );
+    const own = norm(name);
+    const rows = (await Promise.all(files.map((f) => readTable(f.ruta, predictionSchema)))).flat();
+    return {
+      ok: true,
+      data: rows
+        .filter((r) => norm(r.home_team) === own || norm(r.away_team) === own)
+        .toSorted((a, b) => b.match_date.localeCompare(a.match_date)),
+    };
+  } catch (cause) {
+    return failure(cause);
+  }
+}

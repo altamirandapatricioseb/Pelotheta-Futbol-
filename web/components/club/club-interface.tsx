@@ -3,9 +3,17 @@ import Link from 'next/link';
 import { ErrorNotice } from '@/components/error-notice';
 import { TeamTableView } from '@/components/team/team-table';
 import { getCatalog, getStatSets } from '@/lib/data/catalog';
-import { getClub, getClubPlayerMatches, getClubTeamMatches, getLeagueProfiles, type Club } from '@/lib/data/parquet';
+import {
+  getClub,
+  getClubPlayerMatches,
+  getClubPredictions,
+  getClubTeamMatches,
+  getLeagueProfiles,
+  type Club,
+} from '@/lib/data/parquet';
 import { getLeagueClubs } from '@/lib/data/team';
 
+import { ClubBacktest } from './club-backtest';
 import { ClubSeasonTable } from './club-player-stats';
 import { ClubAlternatives, ClubScout } from './club-scout';
 import { type ClubSection, ClubSections } from './club-sections';
@@ -28,7 +36,7 @@ const VIEWS: Record<ClubView, { title: string; sections: readonly ClubSection[];
     only: 'Las métricas propias por jugador (Mejoría, Potencial, impacto en cancha)',
   },
   situaciones: { title: 'Situaciones', sections: ['situaciones'], only: 'Las situaciones por evento del partido' },
-  predictor: { title: 'Predictor', sections: ['proximo', 'nivel'], only: 'El backtest y las pruebas de hipótesis' },
+  predictor: { title: 'Predictor', sections: ['proximo', 'nivel'], only: 'Las pruebas de hipótesis' },
   valor: { title: 'Valor', sections: ['valor'] },
   comparar: { title: 'Comparar', sections: [] },
   alternativas: { title: 'Alternativas', sections: [], only: 'Las duplas y los reemplazos dentro del plantel' },
@@ -81,6 +89,12 @@ async function SquadTotals({ club }: { club: Club }) {
   const rows = await getClubPlayerMatches(club.uid, club.name);
   if (!rows.ok) return <ErrorNotice code={rows.code} />;
   return rows.data?.length ? <ClubSeasonTable uid={club.uid} rows={rows.data} /> : null;
+}
+
+async function Backtest({ club }: { club: Club }) {
+  const rows = await getClubPredictions(club.uid, club.name);
+  if (!rows.ok) return <ErrorNotice code={rows.code} />;
+  return <ClubBacktest name={club.name} rows={rows.data} />;
 }
 
 async function CompareForm({ club }: { club: Club }) {
@@ -171,6 +185,7 @@ export async function ClubInterface({ view, uid }: { view: ClubView; uid: string
       </div>
       {view === 'equipo' ? <TeamTable club={club} /> : null}
       {view === 'jugadores' ? <SquadTotals club={club} /> : null}
+      {view === 'predictor' ? <Backtest club={club} /> : null}
       {view === 'comparar' ? <CompareForm club={club} /> : null}
       {view === 'alternativas' || view === 'ojeador' ? <LeagueView view={view} club={club} /> : null}
       {v.sections.length > 0 && shown.length === 0 ? (

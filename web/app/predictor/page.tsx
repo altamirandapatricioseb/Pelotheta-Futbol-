@@ -10,6 +10,7 @@ import { CURRENT_TEAM } from '@/config/teams';
 import { getModelRun, getPredictions, getStatTests } from '@/lib/data/models';
 import { ClubInterface } from '@/components/club/club-interface';
 import { getSelectedTeam } from '@/lib/selected-team';
+import { SEASON } from '@/lib/season';
 
 export const metadata: Metadata = {
   description:
@@ -27,7 +28,7 @@ export default async function PredictorPage() {
   ]);
   return (
     <div className="grid gap-6">
-      <ModelHeader title="Predictor" subtitle={`${CURRENT_TEAM.name} · liga 2026 · modelo de Poisson`} />
+      <ModelHeader title="Predictor" subtitle={`${CURRENT_TEAM.name} · liga ${String(SEASON)} · modelo de Poisson`} />
       {!run.ok ? (
         <ErrorNotice code={run.code} />
       ) : !data.ok ? (

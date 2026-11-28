@@ -37,6 +37,8 @@ import httpx
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from pipeline.season import SEASON_YEAR
+
 SCHEMA_VERSION = 1
 TIMEOUT = 60
 PAGE = 1000
@@ -328,7 +330,7 @@ def within_time(source: str, budget: int, seconds_each: float) -> int:
 BZZOIRO_BUDGET = 3000
 
 
-def league_player_rows(season_year: int = 2026) -> dict[str, list[dict[str, Any]]]:
+def league_player_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict[str, Any]]]:
     """Crudo y perfiles de jugadores de todas las competiciones de Bzzoiro en la Conmebol (etapa 5j-2).
 
     Cada fila lleva su país y su competición: el exportador la guarda en su liga. Los percentiles se
@@ -364,7 +366,7 @@ def league_player_rows(season_year: int = 2026) -> dict[str, list[dict[str, Any]
 SCOUTING_BUDGET = 600
 
 
-def league_scouting_rows(season_year: int = 2026) -> dict[str, list[dict[str, Any]]]:
+def league_scouting_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict[str, Any]]]:
     """Crudo y perfiles de las ligas que solo cubre ScoutingStats (etapa 5j-3), con país y liga."""
     from pipeline import league_players as lp
     from pipeline import league_scouting as ls
@@ -404,7 +406,7 @@ def league_scouting_rows(season_year: int = 2026) -> dict[str, list[dict[str, An
 PROMIEDOS_BUDGET = 1500
 
 
-def league_promiedos_rows(season_year: int = 2026) -> dict[str, list[dict[str, Any]]]:
+def league_promiedos_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict[str, Any]]]:
     """Resultados, tablas, líderes, próximos partidos y situaciones de las demás ligas que publica
     Promiedos (etapa 5j-4), con país y liga en cada fila. Una liga que falla no frena a las otras."""
     from pipeline import league_promiedos as lpr
@@ -443,7 +445,7 @@ def league_promiedos_rows(season_year: int = 2026) -> dict[str, list[dict[str, A
     return out
 
 
-def league_wikipedia_rows(season_year: int = 2026) -> dict[str, list[dict[str, Any]]]:
+def league_wikipedia_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict[str, Any]]]:
     """Lo que publica Wikipedia de las ligas sin otra fuente abierta, con país y liga en cada fila:
     resultados, tabla calculada y situaciones (Bolivia y Ecuador, 5j-7 y 5j-9) y la tabla oficial
     (Perú, Venezuela y Brasil B, 5j-12). Una liga que falla no frena a las otras."""
@@ -580,7 +582,7 @@ def league_situation_rows(season_year: int | None = None) -> list[dict[str, Any]
     """Situaciones de los clubes de la liga con los partidos de Promiedos (los mismos que recorre la
     corrida diaria; en caché salvo las páginas de equipo). Vacío si Promiedos falla."""
     from pipeline import league_situations
-    from pipeline.run import SEASON_YEAR, crawl
+    from pipeline.run import crawl
     from sources import promiedos as pd
     from sources.http_client import FetchError, PoliteClient, RetryableFetchError
 

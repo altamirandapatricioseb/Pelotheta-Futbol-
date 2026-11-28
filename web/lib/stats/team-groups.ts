@@ -3,6 +3,7 @@
 // catálogo, así que un total por rival se calcula igual que un total de temporada.
 
 import type { TeamMatchRow } from './catalog';
+import { SEASON } from '@/lib/season';
 
 export type TeamView = 'partido' | 'rival' | 'mes' | 'competicion' | 'acumulada';
 
@@ -79,6 +80,6 @@ export function groupMatches(rows: readonly TeamMatchRow<number | string>[], vie
     case 'competicion':
       return groupBy(rows, (r) => [r.competitionCode, r.competitionName]);
     case 'acumulada':
-      return rows.length ? [{ key: 'todas', label: 'Temporada 2026', rows: [...rows] }] : [];
+      return rows.length ? [{ key: 'todas', label: `Temporada ${String(SEASON)}`, rows: [...rows] }] : [];
   }
 }

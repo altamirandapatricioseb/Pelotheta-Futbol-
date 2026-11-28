@@ -27,6 +27,7 @@ import {
   type Series,
   type Slot,
 } from './primitives';
+import { SEASON } from '@/lib/season';
 
 export interface ChartContext {
   data: LandingData;
@@ -1453,14 +1454,14 @@ export const CHARTS: Record<string, ChartRender> = {
         <LineChart
           labels={labels}
           series={[
-            { id: '2026', label: '2026', slot: 1, values: labels.map((_, i) => current[i] ?? null) },
+            { id: 'actual', label: String(SEASON), slot: 1, values: labels.map((_, i) => current[i] ?? null) },
             { id: '2025', label: '2025', slot: 2, values: labels.map((_, i) => previous[i] ?? null) },
           ]}
-          label="Puntos acumulados en la liga por partido jugado: 2026 contra 2025"
+          label={`Puntos acumulados en la liga por partido jugado: ${String(SEASON)} contra ${String(SEASON - 1)}`}
         />
       ),
       table: {
-        head: ['Partido de liga', '2026', '2025'],
+        head: ['Partido de liga', String(SEASON), String(SEASON - 1)],
         rows: labels.map((l, i) => [l, current[i] ?? null, previous[i] ?? null]),
       },
     };

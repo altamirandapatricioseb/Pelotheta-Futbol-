@@ -24,6 +24,7 @@ import { StatReading } from '@/components/stats/stat-reading';
 import { useGrowOnlyHeight, useHoverPreview } from '@/components/stats/use-hover-preview';
 
 import { SeasonBoard } from './season-board';
+import { SEASON } from '@/lib/season';
 
 const GROUP_SORT = '__grupo';
 const ROW_LAYOUT = { type: 'spring', stiffness: 520, damping: 44 } as const;
@@ -568,7 +569,7 @@ export function TeamTableView({
                   ))}
                 </tr>
               ))}
-              {/* Liga Profesional 2026: promedio por partido de los 30 clubes y puesto de Boca. */}
+              {/* Liga Profesional de la temporada: promedio por partido de los 30 clubes y puesto de Boca. */}
               <tr>
                 <td>Promedio de la liga</td>
                 <td />
@@ -593,8 +594,8 @@ export function TeamTableView({
       )}
       <p className="flex items-center gap-2 text-xs text-muted">
         <InfoIcon size={14} aria-hidden="true" />
-        Partidos oficiales de 2026. Los porcentajes y cocientes se calculan sumando numeradores y denominadores (solo
-        con los partidos que tienen los dos datos). * = estimada. n/d = no disponible.
+        Partidos oficiales de {SEASON}. Los porcentajes y cocientes se calculan sumando numeradores y denominadores
+        (solo con los partidos que tienen los dos datos). * = estimada. n/d = no disponible.
       </p>
     </div>
   );

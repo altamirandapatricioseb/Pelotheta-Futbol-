@@ -6,10 +6,10 @@ import { getClubLandingData, getLandingData } from '@/lib/data/landing';
 import { ErrorNotice } from '@/components/error-notice';
 import { ClubInterface } from '@/components/club/club-interface';
 import { getSelectedTeam } from '@/lib/selected-team';
+import { SEASON } from '@/lib/season';
 
 export const metadata: Metadata = {
-  description:
-    'Boca Juniors 2026 en más de 90 gráficos por categoría: forma, goles, xG, posesión, defensa, pelota parada, jugadores, competición, métricas propias y proyección.',
+  description: `Boca Juniors ${String(SEASON)} en más de 90 gráficos por categoría: forma, goles, xG, posesión, defensa, pelota parada, jugadores, competición, métricas propias y proyección.`,
 };
 
 export default async function Page() {

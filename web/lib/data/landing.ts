@@ -10,6 +10,7 @@ import { CURRENT_TEAM } from '@/config/teams';
 import type { PlayerRow, StatDef, TeamMatchRow } from '@/lib/stats/catalog';
 import type { ClubRow } from '@/lib/stats/league';
 import { createApiClient } from '@/lib/supabase/server';
+import { SEASON } from '@/lib/season';
 
 export interface Shot {
   matchId: number;
@@ -113,14 +114,14 @@ export async function getLandingData(): Promise<LandingData | null> {
       api
         .from('league_leader')
         .select('player_name, team_name, value, rank')
-        .eq('season', 2026)
+        .eq('season', SEASON)
         .eq('stat', 'goals')
         .order('rank')
         .limit(15),
       api
         .from('referee_stats')
         .select('referee, games, yellow_per_game, red_per_game, fouls_per_game')
-        .eq('season', 2026)
+        .eq('season', SEASON)
         .gte('games', 5)
         .limit(100),
       api
@@ -133,7 +134,7 @@ export async function getLandingData(): Promise<LandingData | null> {
       api
         .from('league_standing')
         .select('table_name, played, points')
-        .eq('season', 2026)
+        .eq('season', SEASON)
         .like('table_name', 'Tabla Anual%')
         .limit(60),
       api.from('projection_param').select('param, value').limit(100),

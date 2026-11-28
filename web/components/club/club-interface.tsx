@@ -17,6 +17,7 @@ import { ClubBacktest } from './club-backtest';
 import { ClubSeasonTable } from './club-player-stats';
 import { ClubAlternatives, ClubScout } from './club-scout';
 import { type ClubSection, ClubSections } from './club-sections';
+import { SEASON } from '@/lib/season';
 
 // Cada interfaz de Boca, para cualquier otro club: las secciones de su ficha que corresponden y una
 // nota de lo que solo Boca tiene (el detalle por partido de jugadores y equipo, que para el resto de
@@ -173,7 +174,7 @@ export async function ClubInterface({ view, uid }: { view: ClubView; uid: string
           <span className="title-trace">{v.title}</span>
         </h1>
         <p className="mt-2 text-muted">
-          {club.name} · {club.country ?? 'Conmebol'} · temporada 2026 ·{' '}
+          {club.name} · {club.country ?? 'Conmebol'} · temporada {SEASON} ·{' '}
           <Link href={`/club/${club.uid}`} className="focus-ring underline">
             ficha completa
           </Link>{' '}

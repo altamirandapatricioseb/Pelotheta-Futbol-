@@ -14,6 +14,7 @@ import type { TeamMatchRow } from '@/lib/stats/catalog';
 
 import { ChartCard } from './chart-card';
 import { CHARTS, type ChartContext } from './definitions';
+import { SEASON } from '@/lib/season';
 
 const CATEGORIES: Record<string, string> = {
   A: 'Forma y resultados',
@@ -60,7 +61,7 @@ const CHART_SOURCE: Record<string, string> = {
   g19: 'StrikerAPI (liga)',
   g57: 'Promiedos (goleadores de la liga)',
   g58: 'Promiedos (partidos de la liga)',
-  g76: 'Promiedos (2025 y 2026)',
+  g76: `Promiedos (${String(SEASON - 1)} y ${String(SEASON)})`,
   g77: 'Open-Meteo y Promiedos',
   g87: 'ScoutingStats',
   g88: 'StrikerAPI',
@@ -324,7 +325,7 @@ export function Landing({ data, charts }: { data: LandingData; charts: ChartDef[
             <span className="title-trace">Gráficos</span>
           </h1>
           <p className="mt-2 text-muted">
-            {data.teamName ?? 'Boca Juniors'} 2026 · {charts.length} gráficos en {sections.length} categorías ·{' '}
+            {data.teamName ?? 'Boca Juniors'} {SEASON} · {charts.length} gráficos en {sections.length} categorías ·{' '}
             {working} con datos
           </p>
         </div>

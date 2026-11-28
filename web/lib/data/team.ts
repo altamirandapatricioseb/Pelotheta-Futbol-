@@ -5,6 +5,7 @@ import type { DataResult } from '@/lib/data/players';
 import type { TeamMatchRow } from '@/lib/stats/catalog';
 import type { ClubRow } from '@/lib/stats/league';
 import { createApiClient } from '@/lib/supabase/server';
+import { SEASON } from '@/lib/season';
 
 function fail(cause: unknown): { ok: false; code: 'PEL-DB-001'; detail: string } {
   return { ok: false, code: 'PEL-DB-001', detail: cause instanceof Error ? cause.message : String(cause) };
@@ -69,7 +70,7 @@ export async function getTeamWindowValues(): Promise<DataResult<Record<string, R
 }
 
 /** Promedios por partido de los 30 clubes de la liga (StrikerAPI), para comparar a Boca (9.5). */
-export async function getLeagueClubs(season = 2026): Promise<DataResult<ClubRow[]>> {
+export async function getLeagueClubs(season = SEASON): Promise<DataResult<ClubRow[]>> {
   try {
     const { data, error } = await createApiClient()
       .from('club_season_stat')

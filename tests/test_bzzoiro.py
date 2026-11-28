@@ -93,3 +93,22 @@ def test_boca_player_ids_from_lineups() -> None:
         }
     }
     assert bz.boca_player_ids(lineups) == {1: "A", 2: "B"}
+
+
+def test_bzzoiro_fills_the_keys_statshub_used_to_bring() -> None:
+    stats = {
+        "player_stats": [
+            {
+                "player_id": 7,
+                "team_id": 780,
+                "minutes_played": 90,
+                "total_tackle": 3,
+                "won_tackle": 2,
+                "total_cross": 5,
+            },
+        ]
+    }
+    lineups = {"lineups": {"home": {"team_id": 780, "players": [{"id": 7, "name": "Carlos Nueve"}]}}}
+    ((_, values),) = bz.parse_player_stats(stats, lineups)
+    # total_tackle alimenta las dos claves: la de Bzzoiro y la que usaba Statshub.
+    assert (values["tackles_attempted"], values["tackles"], values["crosses"]) == (3, 3, 5)

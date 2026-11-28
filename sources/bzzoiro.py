@@ -28,6 +28,25 @@ BASE_URL = "https://sports.bzzoiro.com"
 BOCA_TEAM_ID = 780
 MIN_INTERVAL_SECONDS = 1.0
 
+# Lo que antes traía Statshub (bloqueado por Cloudflare desde el 28-oct-2026): Bzzoiro tiene los mismos
+# campos, con la nomenclatura de SofaScore, que era también el origen de Statshub. Mismas claves internas.
+STATSHUB_KEYS = {
+    "total_cross": "crosses",
+    "accurate_cross": "crosses_accurate",
+    "challenge_lost": "dribbled_past",
+    "duel_won": "duels_won",
+    "duel_lost": "duels_lost",
+    "interception": "interceptions",
+    "total_tackle": "tackles",
+    "key_pass": "key_passes",
+    "big_chance_created": "big_chances_created",
+    "blocked_scoring_attempt": "shots_blocked",
+    "total_long_balls": "long_balls",
+    "accurate_long_balls": "long_balls_accurate",
+    "total_pass": "passes",
+    "accurate_pass": "passes_accurate",
+    "hit_woodwork": "woodwork",
+}
 STAT_KEYS = {
     "total_contest": "dribbles_attempted",
     "won_contest": "dribbles_successful",
@@ -129,7 +148,8 @@ def parse_player_stats(stats: dict[str, Any], lineups: dict[str, Any]) -> list[t
         name = names.get(row.get("player_id"))
         if row.get("team_id") != BOCA_TEAM_ID or not row.get("minutes_played") or not name:
             continue
-        values = {key: n for raw, key in STAT_KEYS.items() if (n := _number(row.get(raw))) is not None}
+        pairs = [*STAT_KEYS.items(), *STATSHUB_KEYS.items()]
+        values = {key: n for raw, key in pairs if (n := _number(row.get(raw))) is not None}
         lines.append((name, values))
     return lines
 

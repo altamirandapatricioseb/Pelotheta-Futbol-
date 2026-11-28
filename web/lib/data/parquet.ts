@@ -393,7 +393,7 @@ export const LEAGUE_NAMES: Record<string, string> = {
   'bra-copa-do-brasil': 'Copa do Brasil',
 };
 // Fuentes que permiten publicar sus datos (las demás solo dejan salir lo derivado).
-const OPEN_SOURCES = new Set(['promiedos', 'wikipedia']);
+const OPEN_SOURCES = new Set(['promiedos', 'wikipedia', 'comunidadfutve']);
 const leagueOf = (path: string) => /liga=([^/]+)/.exec(path)?.[1] ?? null;
 const clubSchema = z.object({ team_name: z.string() });
 

@@ -441,3 +441,30 @@ def test_knockout_cup_refs_need_only_one_known_team() -> None:
     assert [r.game_id for r in pd.league_game_refs(team, 2026, {"aa", "bb"})] == ["1"]
     both = pd.league_game_refs(team, 2026, {"aa", "bb"}, require_both=False)
     assert [r.game_id for r in both] == ["1", "2"]  # el rival del ascenso también entra
+
+
+def test_sportspress_events_of_first_division_only() -> None:
+    from sources import sportspress as sp
+
+    leagues = sp.phase_leagues(
+        [
+            {"id": 1, "name": "Fase Regular Torneo Apertura 2026"},
+            {"id": 2, "name": "Liga Futve 2 2026"},
+            {"id": 3, "name": "Copa Venezuela 2026"},
+            {"id": 4, "name": "Fase Regular Torneo Apertura 2025"},
+        ],
+        2026,
+    )
+    assert leagues == {1: "Fase Regular Apertura"}
+    event = lambda lg, g1, g2: {  # noqa: E731
+        "date": "2026-03-01T18:00:00",
+        "leagues": [lg],
+        "teams": [10, 20],
+        "results": {"10": {"goals": g1}, "20": {"goals": g2}, "0": {"outcome": "x"}},
+    }
+    games = sp.parse_events(
+        [event(1, "2", "1"), event(2, "1", "0"), event(1, "", "")], {10: "A", 20: "B"}, leagues
+    )
+    assert [(ph, g.home_team, g.home_goals, g.away_goals) for ph, g in games] == [
+        ("Fase Regular Apertura", "A", 2, 1)
+    ]

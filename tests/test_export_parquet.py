@@ -136,3 +136,24 @@ def test_within_time_caps_by_budget_and_by_the_clock(monkeypatch) -> None:
     monkeypatch.setattr(ep, "_START", ep.time.monotonic() - 71 * 60)
     assert ep.within_time("bzzoiro", 50, 1.0) == 0  # pasado su minuto límite no baja nada nuevo
     assert ep.within_time("promiedos", 10_000, 3.5) < 10_000  # el reloj recorta un tope grande
+
+
+def test_results_take_the_official_table_names_and_the_last_pair_matches() -> None:
+    from pipeline.export_parquet import same_names_as_table
+
+    out = {
+        "league_standing": [
+            {"competition_uid": "ven-primera", "team_name": n}
+            for n in ("Metropolitanos", "Universidad Central")
+        ],
+        "league_result": [
+            {"competition_uid": "ven-primera", "home_team": "Metropolitanos FC", "away_team": "UCV FC"},
+        ],
+        "league_situation": [{"competition_uid": "ven-primera", "team_name": "UCV FC"}],
+    }
+    fixed = same_names_as_table(out)
+    assert (fixed["league_result"][0]["home_team"], fixed["league_result"][0]["away_team"]) == (
+        "Metropolitanos",
+        "Universidad Central",  # el único que sobra en cada lado
+    )
+    assert fixed["league_situation"][0]["team_name"] == "Universidad Central"

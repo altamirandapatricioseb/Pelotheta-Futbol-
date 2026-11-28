@@ -8,6 +8,7 @@ Wikipedia es CC BY-SA: todo esto es público con la cita.
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter, defaultdict
 from typing import Any
@@ -15,6 +16,7 @@ from urllib.parse import quote
 
 from pipeline import league_situations
 from pipeline.models import LeagueResultRecord, StandingRecord
+from sources import sportspress as sp
 from sources import wikipedia_league as wl
 from sources.http_client import FetchError, PoliteClient, RetryableFetchError
 
@@ -95,15 +97,19 @@ def standings(games: list[LeagueResultRecord], season_year: int, table_name: str
 
 
 def tables(
-    games: list[wl.WikiGame], league_uid: str, season_year: int, phases: list[str | None] | None = None
+    games: list[wl.WikiGame],
+    league_uid: str,
+    season_year: int,
+    phases: list[str | None] | None = None,
+    source: str = wl.SOURCE,
 ) -> dict[str, list[dict[str, Any]]]:
     """`phases`: el torneo de cada partido (Apertura, Clausura), alineado con `games`."""
     names = canonical_names(games)
     tags = phases or [None] * len(games)
     records = [
         LeagueResultRecord(
-            source=wl.SOURCE,
-            ext_id=f"wp-{league_uid}-{season_year}-{(ph or '').lower()}{g.round}-"
+            source=source,
+            ext_id=f"{source[:2]}-{league_uid}-{season_year}-{(ph or '').lower()}{g.round}-"
             f"{_key(g.home_team)}-{_key(g.away_team)}",
             season=season_year,
             stage=" · ".join(x for x in (ph, f"Fecha {g.round}" if g.round else None) if x) or None,
@@ -161,3 +167,33 @@ def collect_tables(
         for r in wl.parse_sports_tables(text)
     ]
     return {"league_standing": [r.model_dump(mode="json") for r in rows]}
+
+
+# Ligas con resultados en un sitio SportsPress (6c): Venezuela, desde comunidadfutve.com.
+SPORTSPRESS = {"ven-primera": sp.BASE_URL}
+
+
+def collect_sportspress(
+    client: PoliteClient, league_uid: str, season_year: int
+) -> dict[str, list[dict[str, Any]]]:
+    base = SPORTSPRESS[league_uid]
+
+    def pages(path: str, **params: Any) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for page in range(1, 50):
+            query = {"per_page": 100, "page": page, **params}
+            chunk = json.loads(
+                client.get(
+                    f"{base}/{path}", params={k: str(v) for k, v in query.items()}, use_cache=False
+                ).text()
+            )
+            out += chunk
+            if len(chunk) < 100:
+                break
+        return out
+
+    season = next(s["id"] for s in pages("seasons") if s.get("name") == str(season_year))
+    leagues = sp.phase_leagues(pages("leagues"), season_year)
+    teams = {int(t["id"]): wl.clean(t["title"]["rendered"]) for t in pages("teams")}
+    found = sp.parse_events(pages("events", seasons=season), teams, leagues)
+    return tables([g for _, g in found], league_uid, season_year, [ph for ph, _ in found], source=sp.SOURCE)

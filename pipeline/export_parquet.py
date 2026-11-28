@@ -49,6 +49,7 @@ OPEN_SOURCES = {
     "siempre y cuando sea citada su fuente»",
     "transfermarkt_datasets": "transfermarkt-datasets (CC0)",
     "wikipedia": "Wikipedia (CC BY-SA 4.0)",
+    "comunidadfutve": "Comunidad FUTVE (comunidadfutve.com): resultados de la Liga FUTVE, citando la fuente",
     "wikidata": "Wikidata (CC0)",
     "openfootball": "OpenFootball (CC0)",
     "pelotheta": "Cálculo propio de Pelotheta Θ",
@@ -460,7 +461,11 @@ def league_wikipedia_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict
 
     out: dict[str, list[dict[str, Any]]] = {}
     with PoliteClient(wl.SOURCE) as client:
-        jobs = [(uid, lw.collect) for uid in lw.LEAGUES] + [(uid, lw.collect_tables) for uid in lw.EN_TABLES]
+        jobs = (
+            [(uid, lw.collect) for uid in lw.LEAGUES]
+            + [(uid, lw.collect_tables) for uid in lw.EN_TABLES]
+            + [(uid, lw.collect_sportspress) for uid in lw.SPORTSPRESS]
+        )
         for uid, collect in jobs:
             try:
                 tables = collect(client, uid, season_year)
@@ -470,6 +475,24 @@ def league_wikipedia_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict
             tag = {"country_code": uid[:3].upper(), "competition_uid": uid}
             for view, rows in tables.items():
                 out.setdefault(view, []).extend({**r, **tag} for r in rows)
+    return same_names_as_table(out)
+
+
+def same_names_as_table(out: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """Resultados y situaciones con el nombre de cada club en la tabla oficial de su liga, cuando
+    vienen de otra fuente («Metropolitanos FC» → «Metropolitanos»): un club, una ficha."""
+    targets: dict[Any, set[str]] = defaultdict(set)
+    for r in out.get("league_standing", []):
+        targets[r["competition_uid"]].add(r["team_name"])
+    names: dict[Any, set[str]] = defaultdict(set)
+    for r in out.get("league_result", []):
+        names[r["competition_uid"]].update((r["home_team"], r["away_team"]))
+    alias = {uid: match_club_names(names[uid], targets[uid]) for uid in names if uid in targets}
+    for view, cols in (("league_result", ("home_team", "away_team")), ("league_situation", ("team_name",))):
+        out[view] = [
+            {**r, **{c: alias.get(r["competition_uid"], {}).get(r[c], r[c]) for c in cols}}
+            for r in out.get(view, [])
+        ]
     return out
 
 
@@ -503,6 +526,11 @@ def match_club_names(names: Iterable[str], targets: Iterable[str]) -> dict[str, 
     for _, name, target in sorted(pairs, reverse=True):
         if name not in out and target not in out.values():
             out[name] = target
+    # Si en la liga sobra un solo nombre y un solo club («UCV FC» y «Universidad Central»), son el mismo.
+    left_names = set(names) - set(out)
+    left_targets = set(targets) - set(out.values())
+    if len(left_names) == 1 and len(left_targets) == 1:
+        out[left_names.pop()] = left_targets.pop()
     return out
 
 

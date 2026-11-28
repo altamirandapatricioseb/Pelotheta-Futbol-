@@ -18,10 +18,17 @@ from pipeline.models import LeagueResultRecord, StandingRecord
 from sources import wikipedia_league as wl
 from sources.http_client import FetchError, PoliteClient, RetryableFetchError
 
-# Liga del sistema → título del artículo de cada temporada en Wikipedia en español.
-LEAGUES = {
-    "bol-primera": "Primera División de Bolivia {year}",
-    "ecu-serie-a": "Serie A de Ecuador {year}",  # Bzzoiro tiene sus jugadores, pero no hay tabla abierta
+# Liga del sistema → artículos de cada temporada en Wikipedia en español (fase, título). Perú tiene
+# un artículo por torneo (6b); su tabla oficial sale de EN_TABLES y acá no se calcula.
+LEAGUES: dict[str, list[tuple[str | None, str]]] = {
+    "bol-primera": [(None, "Primera División de Bolivia {year}")],
+    "ecu-serie-a": [
+        (None, "Serie A de Ecuador {year}")
+    ],  # Bzzoiro tiene sus jugadores, pero no hay tabla abierta
+    "per-liga-1": [
+        ("Apertura", "Torneo Apertura {year} (Perú)"),
+        ("Clausura", "Torneo Clausura {year} (Perú)"),
+    ],
 }
 # Ligas sin tabla abierta en otra fuente: la tabla oficial del artículo en inglés (5j-12). Sus
 # resultados por partido son de Bzzoiro o ScoutingStats y siguen privados.
@@ -43,6 +50,15 @@ def canonical_names(games: list[wl.WikiGame]) -> dict[str, str]:
     for g in games:
         for name in (g.home_team, g.away_team):
             counts[_key(name)][name] += 1
+    # «Juan Pablo II» y «Juan Pablo II College»: si un nombre es el comienzo de otro y nunca se
+    # enfrentaron, son el mismo club (dos clubes de una liga siempre juegan entre sí).
+    met = {frozenset((_key(g.home_team), _key(g.away_team))) for g in games}
+    for short in sorted(counts, key=len):
+        longer = [
+            k for k in counts if k != short and k.startswith(short + "-") and frozenset((short, k)) not in met
+        ]
+        if len(longer) == 1 and short in counts:
+            counts[longer[0]].update(counts.pop(short))
     return {name: c.most_common(1)[0][0] for c in counts.values() for name in c}
 
 
@@ -78,35 +94,48 @@ def standings(games: list[LeagueResultRecord], season_year: int, table_name: str
     ]
 
 
-def tables(games: list[wl.WikiGame], league_uid: str, season_year: int) -> dict[str, list[dict[str, Any]]]:
+def tables(
+    games: list[wl.WikiGame], league_uid: str, season_year: int, phases: list[str | None] | None = None
+) -> dict[str, list[dict[str, Any]]]:
+    """`phases`: el torneo de cada partido (Apertura, Clausura), alineado con `games`."""
     names = canonical_names(games)
+    tags = phases or [None] * len(games)
     records = [
         LeagueResultRecord(
             source=wl.SOURCE,
-            ext_id=f"wp-{league_uid}-{season_year}-{g.round}-{_key(g.home_team)}-{_key(g.away_team)}",
+            ext_id=f"wp-{league_uid}-{season_year}-{(ph or '').lower()}{g.round}-"
+            f"{_key(g.home_team)}-{_key(g.away_team)}",
             season=season_year,
-            stage=f"Fecha {g.round}" if g.round else None,
+            stage=" · ".join(x for x in (ph, f"Fecha {g.round}" if g.round else None) if x) or None,
             match_date=g.match_date,
             home_team=names[g.home_team],
             away_team=names[g.away_team],
             home_goals=g.home_goals,
             away_goals=g.away_goals,
         )
-        for g in games
+        for g, ph in zip(games, tags, strict=True)
     ]
+    official = league_uid in EN_TABLES  # con tabla oficial no se calcula otra
     return {
         "league_result": [r.model_dump(mode="json") for r in records],
-        "league_standing": [
-            r.model_dump(mode="json") for r in standings(records, season_year, "Tabla acumulada")
-        ],
+        "league_standing": []
+        if official
+        else [r.model_dump(mode="json") for r in standings(records, season_year, "Tabla acumulada")],
         "league_situation": league_situations.situations(records, season_year, minutes_known=False),
     }
 
 
 def collect(client: PoliteClient, league_uid: str, season_year: int) -> dict[str, list[dict[str, Any]]]:
-    title = LEAGUES[league_uid].format(year=season_year).replace(" ", "_")
-    text = client.get(f"{wl.BASE_URL}/wiki/{quote(title)}?action=raw", use_cache=False).text()
-    return tables(wl.parse_games(text, season_year), league_uid, season_year)
+    games: list[wl.WikiGame] = []
+    phases: list[str | None] = []
+    for phase, title in LEAGUES[league_uid]:
+        path = title.format(year=season_year).replace(" ", "_")
+        found = wl.parse_games(
+            client.get(f"{wl.BASE_URL}/wiki/{quote(path)}?action=raw", use_cache=False).text(), season_year
+        )
+        games += found
+        phases += [phase] * len(found)
+    return tables(games, league_uid, season_year, phases)
 
 
 def collect_tables(

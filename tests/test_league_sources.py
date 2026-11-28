@@ -407,3 +407,21 @@ def test_promiedos_player_lines_for_both_teams() -> None:
         rows["Dan Entra"]["minutes_played"],
     ) == (80, 60, 30)
     assert rows["Dan Entra"]["started"] is False and rows["Dan Entra"]["team_id"] == "bb"
+
+
+def test_wikipedia_names_merge_a_prefix_that_never_met_the_longer_name() -> None:
+    from pipeline import league_wikipedia as lw
+    from sources import wikipedia_league as wl
+
+    g = lambda h, a: wl.WikiGame(1, date(2026, 3, 1), h, a, 1, 0, None)  # noqa: E731
+    names = lw.canonical_names(
+        [
+            g("Juan Pablo II", "Alianza"),
+            g("Juan Pablo II College", "Cusco"),
+            g("Juan Pablo II College", "Melgar"),
+            g("Universitario", "Universitario Sur"),
+            g("Universitario Sur", "Melgar"),
+        ]
+    )
+    assert names["Juan Pablo II"] == "Juan Pablo II College"
+    assert names["Universitario"] == "Universitario"  # se enfrentaron: son dos clubes

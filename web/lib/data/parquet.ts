@@ -387,6 +387,8 @@ export const LEAGUE_NAMES: Record<string, string> = {
   'per-liga-1': 'Liga 1',
   'bol-primera': 'Primera División',
   'ven-primera': 'Liga FUTVE',
+  'csa-copa-libertadores': 'Copa Libertadores',
+  'csa-copa-sudamericana': 'Copa Sudamericana',
 };
 // Fuentes que permiten publicar sus datos (las demás solo dejan salir lo derivado).
 const OPEN_SOURCES = new Set(['promiedos', 'wikipedia']);
@@ -394,17 +396,23 @@ const leagueOf = (path: string) => /liga=([^/]+)/.exec(path)?.[1] ?? null;
 const clubSchema = z.object({ team_name: z.string() });
 
 // shortcut: lee todas las temporadas y ligas del país juntas; con varias temporadas hay que elegir la última.
+// Copas continentales (5k-5): sus archivos van en pais=CSA y se suman a los partidos, tablas y próximos
+// partidos de los clubes de cualquier país.
+const isCup = (league: string | null) => league?.startsWith('csa-') ?? false;
+const inScope = (ruta: string, country: string, cups: boolean) =>
+  ruta.startsWith(`pais=${country}/`) || (cups && ruta.startsWith('pais=CSA/'));
+
 async function countryTables(country: string) {
   const manifest = await getManifest();
-  const files = (tabla: string) =>
-    manifest.archivos.filter((f) => f.tabla === tabla && f.ruta.startsWith(`pais=${country}/`)).map((f) => f.ruta);
-  const tagged = <T>(tabla: string, schema: z.ZodType<T>) =>
+  const files = (tabla: string, cups: boolean) =>
+    manifest.archivos.filter((f) => f.tabla === tabla && inScope(f.ruta, country, cups)).map((f) => f.ruta);
+  const tagged = <T>(tabla: string, schema: z.ZodType<T>, cups = false) =>
     Promise.all(
-      files(tabla).map(async (p) => (await readTable(p, schema)).map((r) => ({ row: r, league: leagueOf(p) }))),
+      files(tabla, cups).map(async (p) => (await readTable(p, schema)).map((r) => ({ row: r, league: leagueOf(p) }))),
     );
   const [results, standings, profiled] = await Promise.all([
-    tagged('league_result', leagueResultSchema),
-    tagged('league_standing', standingSchema),
+    tagged('league_result', leagueResultSchema, true),
+    tagged('league_standing', standingSchema, true),
     tagged('league_player_profile', clubSchema),
   ]);
   // Un club por liga: de su tabla, de sus partidos o de sus jugadores (países sin Promiedos).
@@ -413,9 +421,10 @@ async function countryTables(country: string) {
     const key = `${league ?? ''}|${slug(name)}`;
     if (!clubs.has(key)) clubs.set(key, { name, league });
   };
-  for (const { row, league } of standings.flat()) add(row.team_name, league);
+  // Los de las copas son de otros países: no entran al índice de este.
+  for (const { row, league } of standings.flat()) if (!isCup(league)) add(row.team_name, league);
   for (const { row, league } of results.flat()) {
-    if (!OPEN_SOURCES.has(row.source)) continue;
+    if (!OPEN_SOURCES.has(row.source) || isCup(league)) continue;
     add(row.home_team, league);
     add(row.away_team, league);
   }
@@ -425,7 +434,12 @@ async function countryTables(country: string) {
     // Solo filas de fuentes abiertas: el archivo público ya no trae otras, pero la ficha cita a Promiedos.
     results: results
       .flat()
-      .map((x) => ({ ...x.row, league: x.league }))
+      // En las copas la etapa sola («Octavos de Final») no dice de qué competición es.
+      .map((x) => ({
+        ...x.row,
+        stage: isCup(x.league) ? [LEAGUE_NAMES[x.league ?? ''], x.row.stage].filter(Boolean).join(' · ') : x.row.stage,
+        league: x.league,
+      }))
       .filter((r) => OPEN_SOURCES.has(r.source)),
     standings: standings.flat().map((x) => x.row),
     clubs: [...clubs.values()],
@@ -470,14 +484,14 @@ export async function getClub(uid: string): Promise<ArchiveResult<Club | null>> 
     const names = [found, known?.short_name ?? '', ...aliases].filter(Boolean);
     // Si el club tiene archivo propio (todas sus competiciones) se usa ese; si no, sus partidos de liga.
     const own = manifest.archivos.filter((f) => f.tabla === 'boca_match' && f.ruta.includes(`/equipo=${uid}/`));
-    const inCountry = (tabla: string) =>
-      manifest.archivos.filter((f) => f.tabla === tabla && f.ruta.startsWith(`pais=${country}/`)).map((f) => f.ruta);
+    const inCountry = (tabla: string, cups = false) =>
+      manifest.archivos.filter((f) => f.tabla === tabla && inScope(f.ruta, country, cups)).map((f) => f.ruta);
     const [ownMatches, strengths, leaders, profiles, fixtures, runs, marketValues, situations] = await Promise.all([
       Promise.all(own.map((f) => readTable(f.ruta, teamMatchSchema))),
       Promise.all(inCountry('team_strength').map((p) => readTable(p, strengthSchema))),
       Promise.all(inCountry('league_leader').map((p) => readTable(p, leaderSchema))),
       Promise.all(inCountry('league_player_profile').map((p) => readTable(p, profileSchema))),
-      Promise.all(inCountry('league_fixture').map((p) => readTable(p, fixtureSchema))),
+      Promise.all(inCountry('league_fixture', true).map((p) => readTable(p, fixtureSchema))),
       Promise.all(inCountry('model_run').map((p) => readTable(p, modelRunSchema))),
       Promise.all(inCountry('league_market_value').map((p) => readTable(p, marketValueSchema))),
       Promise.all(inCountry('league_situation').map((p) => readTable(p, situationSchema))),
@@ -679,7 +693,7 @@ export async function getClubTeamMatches(uid: string, name: string): Promise<Arc
   try {
     const manifest = await getManifest();
     const files = manifest.archivos.filter(
-      (f) => f.tabla === 'league_team_match' && f.ruta.startsWith(`pais=${uid.slice(0, 3).toUpperCase()}/`),
+      (f) => f.tabla === 'league_team_match' && inScope(f.ruta, uid.slice(0, 3).toUpperCase(), true),
     );
     const rows = (await Promise.all(files.map((f) => readTable(f.ruta, teamMatchLeagueSchema)))).flat();
     const league = (r: (typeof rows)[number]) => (r.competition_uid ? (LEAGUE_NAMES[r.competition_uid] ?? null) : null);

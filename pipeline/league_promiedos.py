@@ -30,7 +30,13 @@ LEAGUES = {
     "par-primera": ("/league/copa-de-primera/gcb", "gcb"),
     "chi-primera": ("/league/campeonato-nacional/bdf", "bdf"),
     "col-primera-a": ("/league/liga-betplay/gca", "gca"),
+    # Copas continentales (5k-5): los clubes salen de las tablas de grupos.
+    "csa-copa-libertadores": ("/league/libertadores/bac", "bac"),
+    "csa-copa-sudamericana": ("/league/conmebol-sudamericana/dij", "dij"),
 }
+# De las copas no van situaciones ni líderes: en la ficha se mezclarían con los de la liga.
+CUPS = {"csa-copa-libertadores", "csa-copa-sudamericana"}
+CUP_SKIP = {"league_situation", "league_leader"}
 ERRORS = (FetchError, RetryableFetchError, ValueError, KeyError)
 
 

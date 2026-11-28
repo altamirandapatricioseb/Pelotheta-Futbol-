@@ -436,6 +436,8 @@ def league_promiedos_rows(season_year: int = 2026) -> dict[str, list[dict[str, A
             for view, rows in tables.items():
                 if uid == FOCUS_LEAGUE and view != "league_team_match":
                     continue  # el resto de la Liga Profesional ya sale de Supabase
+                if uid in lpr.CUPS and view in lpr.CUP_SKIP:
+                    continue
                 out.setdefault(view, []).extend({**r, **tag} for r in rows)
     return out
 

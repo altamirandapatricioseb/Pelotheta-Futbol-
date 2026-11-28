@@ -1,0 +1,54 @@
+# Cuotas de los servicios gratuitos (etapa 8): cada lunes mide la base de Supabase (límite 500 MB)
+# y el dataset privado de Hugging Face (100 GB). Si alguno pasa el 80 %, abre o comenta un issue.
+name: Cuotas
+
+on:
+  schedule:
+    - cron: '41 10 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quota
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      - run: uv sync --locked
+      - name: Medir cuotas
+        id: quota
+        run: |
+          set +e
+          uv run python scripts/quota.py | tee quota.txt
+          echo "alarm=$([ "${PIPESTATUS[0]}" = 1 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY || secrets.API_SUPABASE_SECRET_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_PRIVATE_DATASET_REPO: ${{ secrets.HF_PRIVATE_DATASET_REPO }}
+      - name: Abrir o comentar el issue
+        if: steps.quota.outputs.alarm == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh label create cuota --color FBCA04 --description "Un servicio gratuito pasó el 80 %" --force
+          abierto=$(gh issue list --label cuota --state open --json number --jq '.[0].number')
+          cuerpo="$(cat quota.txt)
+
+          Corrida: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if [ -n "$abierto" ]; then
+            gh issue comment "$abierto" --body "$cuerpo"
+          else
+            gh issue create --title "Cuota de un servicio gratuito al 80 %" --label cuota --body "$cuerpo"
+          fi

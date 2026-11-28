@@ -723,9 +723,12 @@ SCORE_RE = re.compile(r"^\d+-\d+$")  # marcador final en la fila del partido («
 SUSPENSIONS = {"Tarjeta Roja", "Tarjeta Amarilla"}
 
 
-def league_game_refs(team_data: dict[str, Any], season_year: int, league_team_ids: set[str]) -> list[GameRef]:
+def league_game_refs(
+    team_data: dict[str, Any], season_year: int, league_team_ids: set[str], require_both: bool = True
+) -> list[GameRef]:
     """Partidos terminados de la temporada entre dos equipos de la liga, listados en una página
-    de equipo. Pueden colarse cruces de Copa Argentina: `parse_league_game` los descarta."""
+    de equipo. Pueden colarse cruces de Copa Argentina: `parse_league_game` los descarta.
+    `require_both=False` (copas por eliminación): alcanza con que juegue uno de los equipos."""
     games = team_data.get("games") or {}
     refs = []
     for row in (games.get("last") or {}).get("rows", []):
@@ -735,7 +738,7 @@ def league_game_refs(team_data: dict[str, Any], season_year: int, league_team_id
         result = next((v.get("value") for v in row.get("values") or [] if v.get("key") == "result"), "")
         if (
             SCORE_RE.match(str(result))
-            and ids <= league_team_ids
+            and (ids <= league_team_ids if require_both else bool(ids & league_team_ids))
             and len(ids) == 2
             and start[6:10] == str(season_year)
             and g.get("id")

@@ -425,3 +425,19 @@ def test_wikipedia_names_merge_a_prefix_that_never_met_the_longer_name() -> None
     )
     assert names["Juan Pablo II"] == "Juan Pablo II College"
     assert names["Universitario"] == "Universitario"  # se enfrentaron: son dos clubes
+
+
+def test_knockout_cup_refs_need_only_one_known_team() -> None:
+    row = lambda gid, a, b: {  # noqa: E731
+        "game": {
+            "id": gid,
+            "url_name": f"g-{gid}",
+            "start_time": "10-03-2026 21:00",
+            "teams": [{"id": a}, {"id": b}],
+        },
+        "values": [{"key": "result", "value": "2-1"}],
+    }
+    team = {"games": {"last": {"rows": [row("1", "aa", "bb"), row("2", "aa", "zz")]}}}
+    assert [r.game_id for r in pd.league_game_refs(team, 2026, {"aa", "bb"})] == ["1"]
+    both = pd.league_game_refs(team, 2026, {"aa", "bb"}, require_both=False)
+    assert [r.game_id for r in both] == ["1", "2"]  # el rival del ascenso también entra

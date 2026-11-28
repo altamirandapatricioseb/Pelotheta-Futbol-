@@ -389,6 +389,8 @@ export const LEAGUE_NAMES: Record<string, string> = {
   'ven-primera': 'Liga FUTVE',
   'csa-copa-libertadores': 'Copa Libertadores',
   'csa-copa-sudamericana': 'Copa Sudamericana',
+  'arg-copa-argentina': 'Copa Argentina',
+  'bra-copa-do-brasil': 'Copa do Brasil',
 };
 // Fuentes que permiten publicar sus datos (las demás solo dejan salir lo derivado).
 const OPEN_SOURCES = new Set(['promiedos', 'wikipedia']);
@@ -398,7 +400,7 @@ const clubSchema = z.object({ team_name: z.string() });
 // shortcut: lee todas las temporadas y ligas del país juntas; con varias temporadas hay que elegir la última.
 // Copas continentales (5k-5): sus archivos van en pais=CSA y se suman a los partidos, tablas y próximos
 // partidos de los clubes de cualquier país.
-const isCup = (league: string | null) => league?.startsWith('csa-') ?? false;
+const isCup = (league: string | null) => league?.includes('-copa-') ?? false;
 const inScope = (ruta: string, country: string, cups: boolean) =>
   ruta.startsWith(`pais=${country}/`) || (cups && ruta.startsWith('pais=CSA/'));
 

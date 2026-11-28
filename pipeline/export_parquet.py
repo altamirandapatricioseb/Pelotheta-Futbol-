@@ -429,6 +429,7 @@ def league_promiedos_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict
                     season_year,
                     max_new=within_time("promiedos", budget, 3.5),
                     report=report,
+                    feeders=tuple(lpr.LEAGUES[f][0] for f in lpr.FEEDERS.get(uid, [])),
                 )
             except lpr.ERRORS as exc:
                 print(f"Aviso: Promiedos no respondió en {uid} ({exc}).", file=sys.stderr)
@@ -537,7 +538,7 @@ def league_prediction_rows(results: list[dict[str, Any]]) -> list[dict[str, Any]
         if r.get("source") not in ("promiedos", "wikipedia") or r.get("home_goals") is None:
             continue
         uid = r.get("competition_uid") or FOCUS_LEAGUE
-        if uid.startswith("csa-") or r.get("away_goals") is None:
+        if "-copa-" in uid or r.get("away_goals") is None:
             continue  # en las copas los equipos no se cruzan lo suficiente para el modelo de liga
         game = m.Game(
             str(r["match_date"])[:10],

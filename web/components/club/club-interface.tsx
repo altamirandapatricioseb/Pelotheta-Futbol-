@@ -186,7 +186,11 @@ export async function ClubInterface({ view, uid }: { view: ClubView; uid: string
           ·{' '}
           <Link href="/elegir" className="focus-ring underline">
             cambiar de equipo
-          </Link>
+          </Link>{' '}
+          · {/* Ruta que devuelve un archivo: <a> y no <Link>, para que el navegador lo descargue. */}
+          <a href={`/club/${club.uid}/excel`} download className="focus-ring underline">
+            descargar Excel
+          </a>
         </p>
       </div>
       {view === 'equipo' ? <TeamTable club={club} /> : null}

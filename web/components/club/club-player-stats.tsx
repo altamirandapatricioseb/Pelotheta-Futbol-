@@ -4,7 +4,7 @@ import type { PlayerMatchStat } from '@/lib/data/parquet';
 import { formatNumber, NOT_AVAILABLE } from '@/lib/format';
 
 // Estadísticas por jugador de cualquier club, del crudo de Bzzoiro y ScoutingStats (etapa 5k-3).
-const STATS: readonly [key: string, label: string][] = [
+export const STATS: readonly [key: string, label: string][] = [
   ['started', 'Titular'],
   ['goals', 'Goles'],
   ['goal_assist', 'Asist.'],

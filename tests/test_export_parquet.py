@@ -191,12 +191,19 @@ def test_export_only_matches_the_supabase_views() -> None:
 def test_past_its_minute_a_source_starts_no_new_league(monkeypatch) -> None:
     from pipeline import league_promiedos as lpr
 
-    def collect(*_: Any, **__: Any) -> dict[str, list[dict[str, Any]]]:
-        raise AssertionError("no debía empezar otra liga")
+    caps: list[tuple[int, float | None]] = []
+
+    def collect(client: Any, *_: Any, max_new: int, **__: Any) -> dict[str, list[dict[str, Any]]]:
+        caps.append((max_new, client.deadline))
+        return {}
 
     monkeypatch.setattr(lpr, "collect", collect)
+    monkeypatch.setattr(ex, "LEAGUE_ERRORS", [])
     monkeypatch.setattr(ex, "_START", ex.time.monotonic() - 171 * 60)
     assert ex.league_promiedos_rows() == {}
+    # Promiedos sigue con cada liga, pero solo con la caché: ni partidos nuevos ni un cliente que baje algo
+    assert caps and all(m == 0 and d is not None and d < ex.time.monotonic() for m, d in caps)
+    assert ex.LEAGUE_ERRORS == []
     assert ex.league_fixture_rows() == [] and ex.league_situation_rows() == []
     assert ex.out_of_time("bzzoiro", "x") and not ex.out_of_time("modelos", "x")
     monkeypatch.setattr(ex, "_START", ex.time.monotonic() - 206 * 60)

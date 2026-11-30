@@ -111,6 +111,8 @@ class PoliteClient:
     respect_robots: bool = True
     cache_dir: Path = CACHE_DIR
     manifest_path: Path = MANIFEST_PATH
+    # Instante (time.monotonic) pasado el cual no se baja nada: se sirve la caché, si no FetchError.
+    deadline: float | None = None
     _last_request_at: dict[str, float] = field(default_factory=dict)
     _robots: dict[str, urllib.robotparser.RobotFileParser | None] = field(default_factory=dict)
     _client: httpx.Client | None = None
@@ -157,10 +159,13 @@ class PoliteClient:
         masked = mask_url(full_url)
         cache_key = hashlib.sha256(masked.encode()).hexdigest()
 
-        if use_cache:
+        late = self.deadline is not None and time.monotonic() > self.deadline
+        if use_cache or late:
             cached = self._read_cache(cache_key)
             if cached is not None:
                 return cached
+        if late:
+            raise FetchError(f"Sin tiempo para {masked}: no está en caché")
 
         should_check = self.respect_robots if check_robots is None else check_robots
         if should_check and not self.robots_allows(full_url):
@@ -278,14 +283,22 @@ class PoliteClient:
         body_path, meta_path = self._cache_paths(cache_key)
         if not (body_path.exists() and meta_path.exists()):
             return None
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except ValueError:
+            meta = None
+        if not (isinstance(meta, dict) and {"url", "status", "content_type", "fetched_at"} <= meta.keys()):
+            return None  # meta cortado (corrida interrumpida): se vuelve a pedir y se reescribe
         body = body_path.read_bytes()
+        sha = hashlib.sha256(body).hexdigest()
+        if meta.get("sha256", sha) != sha:
+            return None  # body cortado con el meta de antes: se vuelve a pedir y se reescribe
         return FetchResult(
             url=meta["url"],
             status=meta["status"],
             content_type=meta["content_type"],
             body=body,
-            sha256=hashlib.sha256(body).hexdigest(),
+            sha256=sha,
             from_cache=True,
             fetched_at=meta["fetched_at"],
         )

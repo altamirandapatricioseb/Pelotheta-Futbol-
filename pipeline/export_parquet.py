@@ -25,6 +25,7 @@ import os
 import re
 import sys
 import time
+import traceback
 import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Iterable
@@ -36,6 +37,7 @@ from typing import Any
 import httpx
 import pyarrow as pa
 import pyarrow.parquet as pq
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from pipeline.season import SEASON_YEAR
 
@@ -146,16 +148,29 @@ BY_VIEW = {t.view: t for t in TABLES}
 Fetch = Callable[[str], list[dict[str, Any]]]
 
 
+def _transient(exc: BaseException) -> bool:
+    """Error de Supabase que vale reintentar: red, 429 o 5xx. Un 4xx es un bug y falla enseguida."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code == 429 or exc.response.status_code >= 500
+    return isinstance(exc, httpx.TransportError)
+
+
 def fetch_view(url: str, key: str, client: httpx.Client, view: str) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    while True:
+    @retry(retry=retry_if_exception(_transient), wait=wait_exponential(multiplier=2, max=30),
+           stop=stop_after_attempt(4), reraise=True)  # fmt: skip
+    def page_at(offset: int) -> list[dict[str, Any]]:
         response = client.get(
             f"{url.rstrip('/')}/rest/v1/{view}",
-            params={"select": "*", "limit": str(PAGE), "offset": str(len(rows))},
+            params={"select": "*", "limit": str(PAGE), "offset": str(offset)},
             headers={"apikey": key, "Authorization": f"Bearer {key}", "Accept-Profile": "api"},
         )
         response.raise_for_status()
-        page = response.json()
+        page: list[dict[str, Any]] = response.json()
+        return page
+
+    rows: list[dict[str, Any]] = []
+    while True:
+        page = page_at(len(rows))
         rows.extend(page)
         if len(page) < PAGE:
             return rows
@@ -200,7 +215,9 @@ def to_table(rows: list[dict[str, Any]]) -> pa.Table:
         {k: json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v for k, v in r.items()}
         for r in rows
     ]
-    return pa.Table.from_pylist(flat)
+    # from_pylist toma las columnas de la primera fila: se arman con todas las claves, en orden de aparición.
+    cols = list(dict.fromkeys(k for r in flat for k in r))
+    return pa.Table.from_pydict({c: [r.get(c) for r in flat] for c in cols})
 
 
 def write_file(path: Path, rows: list[dict[str, Any]], table: Table, visibility: str) -> dict[str, Any]:
@@ -306,10 +323,41 @@ def dataset_card(manifest: dict[str, Any]) -> str:
     )
 
 
+def keep_published(folder: Path, published: dict[str, Any] | None) -> None:
+    """Lo que esta corrida no reescribió (una liga sin turno o con error, una fase caída) sigue en el
+    manifest con el archivo de la corrida anterior, que sigue en el repo: la web no lo pierde por una
+    noche mala. Solo con la misma versión de esquema y tablas que todavía existen."""
+    if not published or published.get("schema_version") != SCHEMA_VERSION:
+        return
+    path = folder / "manifest.json"
+    manifest = json.loads(path.read_text("utf-8"))
+    written = {f["ruta"] for f in manifest["archivos"]}
+    manifest["archivos"] += [
+        f for f in published.get("archivos", []) if f.get("ruta") not in written and f.get("tabla") in BY_VIEW
+    ]
+    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), "utf-8")
+    if (folder / "README.md").exists():
+        (folder / "README.md").write_text(dataset_card(manifest), "utf-8")
+
+
+def published_manifest(repo: str, token: str) -> dict[str, Any] | None:
+    """El manifest que está hoy en el repo de Hugging Face; None si todavía no hay."""
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError
+
+    try:
+        path = hf_hub_download(repo, "manifest.json", repo_type="dataset", token=token)
+    except (EntryNotFoundError, RepositoryNotFoundError):
+        return None
+    manifest: dict[str, Any] = json.loads(Path(path).read_text("utf-8"))
+    return manifest
+
+
 def push(out: Path, public_repo: str, private_repo: str | None, token: str) -> None:
     from huggingface_hub import HfApi
 
     api = HfApi(token=token)
+    keep_published(out / "publico", published_manifest(public_repo, token))
     api.upload_folder(
         repo_id=public_repo,
         repo_type="dataset",
@@ -319,6 +367,7 @@ def push(out: Path, public_repo: str, private_repo: str | None, token: str) -> N
     if private_repo:
         if not api.repo_info(private_repo, repo_type="dataset").private:
             raise SystemExit(f"{private_repo} no es privado: no se sube el crudo restringido")
+        keep_published(out / "privado", published_manifest(private_repo, token))
         api.upload_folder(
             repo_id=private_repo,
             repo_type="dataset",
@@ -360,10 +409,37 @@ def out_of_time(phase: str, uid: str) -> bool:
     return True
 
 
-def timed(phase: str, step: Callable[[], Any]) -> Any:
-    """Corre una fase y deja en stderr cuánto tardó y en qué minuto de la corrida terminó."""
+def phase_end(phase: str) -> float:
+    """Instante (time.monotonic) del minuto límite de la fase: el tope de su PoliteClient."""
+    return _START + PHASE_END_MINUTES[phase] * 60
+
+
+# Ligas con un error inesperado (un bug, no la red): se saltean, se sube lo demás y main termina con 1.
+LEAGUE_ERRORS: list[str] = []
+
+
+def league_broke(uid: str) -> None:
+    """Una liga que falla por un bug no se lleva puesta la fase: queda el error en stderr y se sigue."""
+    traceback.print_exc()
+    print(f"Aviso: {uid} falló; se exporta sin esa liga.", file=sys.stderr)
+    LEAGUE_ERRORS.append(uid)
+
+
+def timed(phase: str, step: Callable[[], Any], failed: list[str] | None = None, fallback: Any = None) -> Any:
+    """Corre una fase y deja en stderr cuánto tardó y en qué minuto de la corrida terminó.
+
+    Con `failed`, una fase que falla no corta la corrida: deja el error en stderr, se anota y devuelve
+    `fallback`. Así se suben las demás tablas y `main` termina con error para que se abra el issue."""
     began = time.monotonic()
-    result = step()
+    try:
+        result = step()
+    except Exception:
+        if failed is None:
+            raise
+        traceback.print_exc()
+        print(f"Aviso: falló la fase {phase}; se exporta sin ella.", file=sys.stderr)
+        failed.append(phase)
+        result = fallback
     now = time.monotonic()
     print(f"Fase {phase}: {(now - began) / 60:.1f} min (minuto {(now - _START) / 60:.0f})", file=sys.stderr)
     return result
@@ -410,15 +486,20 @@ def league_player_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict[st
             raw = lp.collect(
                 client, league_id, season_year, max_new=within_time("bzzoiro", budget, 1.2), report=report
             )
+            profiles = lp.profiles(raw, season_year)
         except bz.BzzoiroError as exc:
             print(f"Aviso: Bzzoiro no respondió en {uid} ({exc}).", file=sys.stderr)
             continue
-        budget -= report.get("consultas_nuevas", 0)
+        except Exception:
+            league_broke(uid)
+            continue
+        finally:
+            budget -= report.get("consultas_nuevas", 0)
         if report.get("pendientes"):
             print(f"{uid}: {report['pendientes']} partidos quedan para la próxima corrida.", file=sys.stderr)
         tag = {"country_code": bz.country_of(uid), "competition_uid": uid}
         out["league_player_match"] += [{**r, **tag} for r in raw]
-        out["league_player_profile"] += [{**p, **tag} for p in lp.profiles(raw, season_year)]
+        out["league_player_profile"] += [{**p, **tag} for p in profiles]
     return out
 
 
@@ -435,7 +516,7 @@ def league_scouting_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict[
 
     out: dict[str, list[dict[str, Any]]] = {v: [] for v in LEAGUE_PLAYER_VIEWS}
     budget = SCOUTING_BUDGET
-    with PoliteClient(ss.SOURCE) as client:
+    with PoliteClient(ss.SOURCE, deadline=phase_end("scoutingstats")) as client:
         for uid, (path, slug) in ss.LEAGUES.items():
             if out_of_time("scoutingstats", uid):
                 continue
@@ -449,10 +530,15 @@ def league_scouting_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict[
                     max_new=within_time("scoutingstats", budget, 3.5),
                     report=report,
                 )
+                profiles = lp.profiles(raw, season_year)
             except (FetchError, RetryableFetchError) as exc:
                 print(f"Aviso: ScoutingStats no respondió en {uid} ({exc}).", file=sys.stderr)
                 continue
-            budget -= report.get("consultas_nuevas", 0)
+            except Exception:
+                league_broke(uid)
+                continue
+            finally:
+                budget -= report.get("consultas_nuevas", 0)
             if report.get("pendientes"):
                 print(
                     f"{uid}: {report['pendientes']} partidos quedan para la próxima corrida.", file=sys.stderr
@@ -460,7 +546,7 @@ def league_scouting_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict[
             tag = {"country_code": uid[:3].upper(), "competition_uid": uid}
             # La fuente va en el crudo (restringido); los perfiles son cálculo propio y se publican.
             out["league_player_match"] += [{**r, **tag, "source": ss.SOURCE} for r in raw]
-            out["league_player_profile"] += [{**p, **tag} for p in lp.profiles(raw, season_year)]
+            out["league_player_profile"] += [{**p, **tag} for p in profiles]
     return out
 
 
@@ -476,11 +562,13 @@ def league_promiedos_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict
     from sources.http_client import PoliteClient
 
     out: dict[str, list[dict[str, Any]]] = {}
-    budget = PROMIEDOS_BUDGET
-    with PoliteClient(pd.SOURCE) as client:
-        for uid, (path, league_id) in lpr.LEAGUES.items():
-            if out_of_time("promiedos", uid):
-                continue
+    budget, fresh = PROMIEDOS_BUDGET, set[str]()
+    # Pasado el minuto límite las ligas que faltan se arman solo con la caché (el cliente no baja nada más):
+    # su tabla sigue y los jugadores de esa liga se siguen unificando con los clubes de la tabla.
+    with PoliteClient(pd.SOURCE, deadline=phase_end("promiedos")) as client:
+        for i, (uid, (path, league_id)) in enumerate(lpr.LEAGUES.items()):
+            if time_left("promiedos") <= 0:
+                print(f"{uid}: sin tiempo para promiedos, solo lo que está en caché.", file=sys.stderr)
             report: dict[str, int] = {}
             try:
                 tables = lpr.collect(
@@ -488,12 +576,18 @@ def league_promiedos_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict
                     path,
                     league_id,
                     season_year,
-                    max_new=within_time("promiedos", budget, 3.5),
+                    # El tiempo se reparte entre las ligas que faltan: una liga atrasada no se lo come entero
+                    # (el 28-nov Federal A dejó sin turno a Brasil, Uruguay, Chile, Colombia y las copas).
+                    max_new=within_time("promiedos", budget, 3.5) // (len(lpr.LEAGUES) - i),
                     report=report,
                     feeders=tuple(lpr.LEAGUES[f][0] for f in lpr.FEEDERS.get(uid, [])),
+                    fresh=fresh,
                 )
             except lpr.ERRORS as exc:
                 print(f"Aviso: Promiedos no respondió en {uid} ({exc}).", file=sys.stderr)
+                continue
+            except Exception:
+                league_broke(uid)
                 continue
             budget -= report.get("consultas_nuevas", 0)
             if report.get("pendientes"):
@@ -519,7 +613,7 @@ def league_wikipedia_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict
     from sources.http_client import PoliteClient
 
     out: dict[str, list[dict[str, Any]]] = {}
-    with PoliteClient(wl.SOURCE) as client:
+    with PoliteClient(wl.SOURCE, deadline=phase_end("wikipedia")) as client:
         jobs = (
             [(uid, lw.collect) for uid in lw.LEAGUES]
             + [(uid, lw.collect_tables) for uid in lw.EN_TABLES]
@@ -532,6 +626,9 @@ def league_wikipedia_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict
                 tables = collect(client, uid, season_year)
             except lw.ERRORS as exc:
                 print(f"Aviso: Wikipedia no respondió en {uid} ({exc}).", file=sys.stderr)
+                continue
+            except Exception:
+                league_broke(uid)
                 continue
             tag = {"country_code": uid[:3].upper(), "competition_uid": uid}
             for view, rows in tables.items():
@@ -631,26 +728,35 @@ def league_projection_rows(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for (uid, country), rows in by_league.items():
         if out_of_time("modelos", uid):
             continue
-        # Los ids de ScoutingStats son texto («ss123»): se numeran para el cálculo y se devuelven.
-        ids = {pid: i for i, pid in enumerate(sorted({str(r["player_id"]) for r in rows}), start=1)}
-        back = {i: pid for pid, i in ids.items()}
-        numbered = [{**r, "player_id": ids[str(r["player_id"])]} for r in rows]
-        for team in sorted({r["team_name"] for r in rows}):
-            own = [r for r in numbered if r["team_name"] == team]
-            matches = len({r["event_id"] for r in own})
-            players = pdat.league_seasons(own, exclude_team="")
-            others = pdat.league_seasons(numbered, exclude_team=team)
-            out += [
-                {
-                    "player_id": back[-row["entity_id"]],
-                    "team_name": team,
-                    "stat_id": row["stat_id"],
-                    "value": row["value"],
-                    "competition_uid": uid,
-                    "country_code": country,
-                }
-                for row in pdat.projection_rows(players, matches, others)
-            ]
+        try:
+            out += _league_projection(pdat, rows, uid, country)
+        except Exception:
+            league_broke(uid)
+    return out
+
+
+def _league_projection(pdat: Any, rows: list[dict[str, Any]], uid: str, country: Any) -> list[dict[str, Any]]:
+    # Los ids de ScoutingStats son texto («ss123»): se numeran para el cálculo y se devuelven.
+    ids = {pid: i for i, pid in enumerate(sorted({str(r["player_id"]) for r in rows}), start=1)}
+    back = {i: pid for pid, i in ids.items()}
+    numbered = [{**r, "player_id": ids[str(r["player_id"])]} for r in rows]
+    out: list[dict[str, Any]] = []
+    for team in sorted({r["team_name"] for r in rows}):
+        own = [r for r in numbered if r["team_name"] == team]
+        matches = len({r["event_id"] for r in own})
+        players = pdat.league_seasons(own, exclude_team="")
+        others = pdat.league_seasons(numbered, exclude_team=team)
+        out += [
+            {
+                "player_id": back[-row["entity_id"]],
+                "team_name": team,
+                "stat_id": row["stat_id"],
+                "value": row["value"],
+                "competition_uid": uid,
+                "country_code": country,
+            }
+            for row in pdat.projection_rows(players, matches, others)
+        ]
     return out
 
 
@@ -679,7 +785,11 @@ def league_prediction_rows(results: list[dict[str, Any]]) -> list[dict[str, Any]
     for (uid, country), games in by_league.items():
         if len(games) < mp.MIN_TRAIN or out_of_time("modelos", uid):
             continue
-        run = mp.run(games, games[0].home, "liga")
+        try:
+            run = mp.run(games, games[0].home, "liga")
+        except Exception:  # por ejemplo, matriz singular con pocos partidos útiles
+            league_broke(uid)
+            continue
         out += [
             {**row, "competition_uid": uid, "country_code": country}
             for row in run.get("league_predictions", [])
@@ -698,7 +808,7 @@ def league_value_rows(club_names: list[str], today: date | None = None) -> list[
     if out_of_time("mercado", "valor de mercado"):
         return []
     try:
-        with PoliteClient(source=tmd.SOURCE) as client:
+        with PoliteClient(source=tmd.SOURCE, deadline=phase_end("mercado")) as client:
             dataset = tmd.fetch(client, today)
     except (FetchError, RetryableFetchError, OSError, ValueError) as exc:
         print(f"Aviso: sin valores de mercado ({exc}).", file=sys.stderr)
@@ -723,7 +833,7 @@ def league_situation_rows(season_year: int | None = None) -> list[dict[str, Any]
     if out_of_time("promiedos", "situaciones de la liga"):
         return []
     try:
-        with PoliteClient(pd.SOURCE) as client:
+        with PoliteClient(pd.SOURCE, deadline=phase_end("promiedos")) as client:
             league_games = crawl(client, season)[5]
     except (FetchError, RetryableFetchError, ValueError, KeyError) as exc:
         print(f"Aviso: sin situaciones de la liga ({exc}).", file=sys.stderr)
@@ -742,7 +852,7 @@ def league_fixture_rows() -> list[dict[str, Any]]:
     if out_of_time("promiedos", "próximos partidos"):
         return []
     try:
-        with PoliteClient(pd.SOURCE) as client:
+        with PoliteClient(pd.SOURCE, deadline=phase_end("promiedos")) as client:
             league = pd.next_data(client.get(pd.BASE_URL + LEAGUE_PATH, use_cache=False).text())["data"]
             names = league_team_names(league)
             for path in [*league_team_paths(league), pd.BOCA_TEAM_PATH]:
@@ -767,44 +877,63 @@ def main(argv: list[str] | None = None) -> int:
     if not (url and key):
         print("Faltan SUPABASE_URL o la clave secreta.", file=sys.stderr)
         return 2
+    token, repo = os.environ.get("HF_TOKEN", ""), os.environ.get("HF_DATASET_REPO", "")
+    if args.push and not (token and repo):  # antes de las 3 horas de recolección, no después
+        print("Faltan HF_TOKEN o HF_DATASET_REPO.", file=sys.stderr)
+        return 2
     out = Path(args.out)
-    bzzoiro = timed("Bzzoiro", league_player_rows)
-    scouting = timed("ScoutingStats", league_scouting_rows)
+    # Una fase o una liga que falla sale vacía y la corrida sigue: lo que no se reescribe queda publicado
+    # como estaba (keep_published) y main termina con 1 para que se abra el issue.
+    failed: list[str] = []
+    LEAGUE_ERRORS.clear()
+    no_players = {v: [] for v in LEAGUE_PLAYER_VIEWS}
+    bzzoiro = timed("Bzzoiro", league_player_rows, failed, no_players)
+    scouting = timed("ScoutingStats", league_scouting_rows, failed, no_players)
     league_rows = {
         **{v: bzzoiro[v] + scouting[v] for v in LEAGUE_PLAYER_VIEWS},
-        "league_fixture": timed("próximos partidos", league_fixture_rows),
-        "league_situation": timed("situaciones", league_situation_rows),
+        "league_fixture": timed("próximos partidos", league_fixture_rows, failed, []),
+        "league_situation": timed("situaciones", league_situation_rows, failed, []),
     }
 
     # Las demás ligas de Promiedos (etapa 5j-4) se suman a las tablas de liga de la Liga Profesional.
-    other_leagues = timed("Promiedos", league_promiedos_rows)
-    for view, rows in timed("Wikipedia", league_wikipedia_rows).items():
+    other_leagues = timed("Promiedos", league_promiedos_rows, failed, {})
+    for view, rows in timed("Wikipedia", league_wikipedia_rows, failed, {}).items():
         other_leagues.setdefault(view, []).extend(rows)
+    # Sin las tablas de Promiedos o Wikipedia, los jugadores quedarían con el club como lo escribe Bzzoiro
+    # y pisarían los archivos buenos: se dejan los publicados. Igual con los de una liga que falló.
+    names_missing = {"Promiedos", "Wikipedia"} & set(failed)
     for view in LEAGUE_PLAYER_VIEWS:
-        league_rows[view] = unify_club_names(league_rows[view], other_leagues.get("league_standing", []))
+        rows = [r for r in league_rows[view] if r.get("competition_uid") not in LEAGUE_ERRORS]
+        league_rows[view] = (
+            [] if names_missing else unify_club_names(rows, other_leagues.get("league_standing", []))
+        )
+    skip = LEAGUE_PLAYER_VIEWS | {"league_player_projection"} if names_missing else set()
 
     with httpx.Client(timeout=TIMEOUT) as client:
         fetch = supabase_fetch(lambda view: fetch_view(url, key, client, view), league_rows, other_leagues)
         clubs = sorted({r["team_name"] for r in fetch("league_standing") if r.get("team_name")})
         league_rows["league_prediction"] = timed(
-            "backtest", lambda: league_prediction_rows(fetch("league_result"))
+            "backtest", lambda: league_prediction_rows(fetch("league_result")), failed, []
         )
         league_rows["league_player_projection"] = timed(
-            "proyecciones", lambda: league_projection_rows(league_rows["league_player_match"])
+            "proyecciones", lambda: league_projection_rows(league_rows["league_player_match"]), failed, []
         )
-        league_rows["league_market_value"] = timed("valor de mercado", lambda: league_value_rows(clubs))
-        manifests = timed("Supabase y Parquet", lambda: export(fetch, out))
+        league_rows["league_market_value"] = timed(
+            "valor de mercado", lambda: league_value_rows(clubs), failed, []
+        )
+        views = [t.view for t in TABLES if t.view not in skip]
+        manifests = timed("Supabase y Parquet", lambda: export(fetch, out, views))
     for visibility, manifest in manifests.items():
         total = sum(f["bytes"] for f in manifest["archivos"])
         print(f"{visibility}: {len(manifest['archivos'])} archivos, {total / 1024:.0f} KB")
     if args.push:
-        token, repo = os.environ.get("HF_TOKEN", ""), os.environ.get("HF_DATASET_REPO", "")
-        if not (token and repo):
-            print("Faltan HF_TOKEN o HF_DATASET_REPO.", file=sys.stderr)
-            return 2
         timed(
             "Hugging Face", lambda: push(out, repo, os.environ.get("HF_PRIVATE_DATASET_REPO") or None, token)
         )
+    failed += [f"liga {uid}" for uid in dict.fromkeys(LEAGUE_ERRORS)]
+    if failed:
+        print(f"Se subió sin esto (ver los errores arriba): {', '.join(failed)}.", file=sys.stderr)
+        return 1
     return 0
 
 

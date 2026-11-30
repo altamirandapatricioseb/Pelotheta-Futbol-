@@ -187,12 +187,22 @@ def collect_sportspress(
                     f"{base}/{path}", params={k: str(v) for k, v in query.items()}, use_cache=False
                 ).text()
             )
+            if not isinstance(chunk, list):  # el JSON de error de WordPress: un dict, no una lista
+                if (
+                    page > 1
+                    and isinstance(chunk, dict)
+                    and chunk.get("code") == "rest_post_invalid_page_number"
+                ):
+                    break  # pedimos una página de más porque el total es múltiplo de 100
+                raise ValueError(f"SportsPress {path}: {str(chunk)[:80]}")
             out += chunk
             if len(chunk) < 100:
                 break
         return out
 
-    season = next(s["id"] for s in pages("seasons") if s.get("name") == str(season_year))
+    season = next((s["id"] for s in pages("seasons") if s.get("name") == str(season_year)), None)
+    if season is None:
+        raise ValueError(f"SportsPress sin la temporada {season_year}")
     leagues = sp.phase_leagues(pages("leagues"), season_year)
     teams = {int(t["id"]): wl.clean(t["title"]["rendered"]) for t in pages("teams")}
     found = sp.parse_events(pages("events", seasons=season), teams, leagues)

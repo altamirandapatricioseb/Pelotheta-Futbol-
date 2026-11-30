@@ -45,17 +45,24 @@ def collect(
     rows: list[dict[str, Any]] = []
     seen: set[int] = set()
     for match_id in dict.fromkeys(ids):
-        if max_new is not None and new >= max_new:
+        url = f"{ss.BASE_URL}/match/{match_id}"
+        cached = client.is_cached(url)
+        if (
+            max_new is not None and new >= max_new and not cached
+        ):  # el tope frena solo lo que no está en caché
             pending += 1
             continue
+        new += 0 if cached else 1  # cuenta el intento: una página que falla también gasta tiempo
         try:
-            result = client.get(f"{ss.BASE_URL}/match/{match_id}")
+            result = client.get(url)
         except (FetchError, RetryableFetchError):
             continue
-        new += 0 if result.from_cache else 1
         if slug_of(result.url) != competition_slug:
             continue  # copa o amistoso del club: no es de esta liga
-        parsed = ss.parse_league_match(result.text())
+        try:
+            parsed = ss.parse_league_match(result.text())
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue  # una página rara se saltea; no corta la liga ni la corrida
         if parsed is None or parsed["kickoff"].year != season_year:
             continue
         seen.add(match_id)

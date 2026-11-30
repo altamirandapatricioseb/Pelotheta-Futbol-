@@ -595,7 +595,9 @@ def run(
     de la temporada {name, competition, value_eur | None, country}. `zone`: clubes de otras ligas
     del dataset abierto {name, value_eur, country, league}. Sin valor, se estima y se marca.
     """
-    if len(games) < MIN_TRAIN:
+    # El backtest usa un partido solo con MIN_TRAIN anteriores: los de la última fecha son los que más tienen.
+    last = max((g.date for g in games), default="")
+    if sum(g.date < last for g in games) < MIN_TRAIN:
         return {
             "run": {
                 "model": "predictor_partido",
@@ -604,7 +606,7 @@ def run(
                 "n": len(games),
                 "metrics": {},
                 "params": {"min_train": MIN_TRAIN},
-                "message": f"Hay {len(games)} partidos de liga y {MIN_TRAIN} hacen falta.",
+                "message": f"Hay {len(games)} partidos; hacen falta {MIN_TRAIN} antes de la última fecha.",
             },
             "predictions": [],
             "strengths": [],

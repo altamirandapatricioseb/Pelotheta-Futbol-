@@ -267,8 +267,12 @@ class BzzoiroClient:
     ) -> dict[str, Any]:
         cache_file = self.cache_dir / f"{cache_key}.json" if cache_key else None
         if cache_file is not None and cache_file.exists():
-            cached: dict[str, Any] = json.loads(cache_file.read_text(encoding="utf-8"))
-            return cached
+            try:
+                cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            except ValueError:  # archivo cortado (corrida interrumpida): se vuelve a pedir
+                cached = None
+            if isinstance(cached, dict):
+                return cached
         wait = MIN_INTERVAL_SECONDS - (time.monotonic() - self._last)
         if wait > 0:
             time.sleep(wait)
@@ -284,7 +288,12 @@ class BzzoiroClient:
         self._last = time.monotonic()
         if response.status_code != 200:
             raise BzzoiroError(f"{path}: HTTP {response.status_code}")
-        data: dict[str, Any] = response.json()
+        try:
+            data = response.json()
+        except ValueError:
+            raise BzzoiroError(f"{path}: respuesta no JSON") from None
+        if not isinstance(data, dict):
+            raise BzzoiroError(f"{path}: respuesta inesperada")
         if cache_file is not None:
             cache_file.parent.mkdir(parents=True, exist_ok=True)
             cache_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")

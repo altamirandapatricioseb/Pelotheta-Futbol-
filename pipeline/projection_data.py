@@ -284,10 +284,10 @@ def league_seasons(
                 positions[-int(r["player_id"])].append(r["position"])
     out = []
     for pid, played in games.items():
-        common = max(set(positions[pid]), key=positions[pid].count) if positions[pid] else None
-        out.append(
-            PlayerSeason(pid, LEAGUE_POSITIONS.get(common or ""), None, [v for _, v in sorted(played)])
-        )
+        # sorted(set) desempata la posición siempre igual; dos partidos el mismo día no comparan los dict.
+        common = max(sorted(set(positions[pid])), key=positions[pid].count) if positions[pid] else None
+        games_in_order = [v for _, v in sorted(played, key=lambda t: t[0])]
+        out.append(PlayerSeason(pid, LEAGUE_POSITIONS.get(common or ""), None, games_in_order))
     return out
 
 

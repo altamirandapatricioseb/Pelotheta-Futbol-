@@ -18,21 +18,22 @@ from sources import promiedos as pd
 from sources.http_client import FetchError, PoliteClient, RetryableFetchError
 
 # Ligas del sistema que publica Promiedos (la Liga Profesional sale de la corrida diaria por Supabase).
+# En orden de prioridad: el exportador las recorre así y, si se acaba el tiempo, quedan afuera las últimas.
 LEAGUES = {
     # La Liga Profesional ya trae resultados y tablas desde Supabase: de acá solo sale
     # `league_team_match` (las estadísticas de los 30 clubes, que la base guarda solo de Boca).
     "arg-liga-profesional-argentina": ("/league/liga-profesional/hc", "hc"),
+    "bra-serie-a": ("/league/brasileirao-serie-a/bbd", "bbd"),
+    # Copas continentales (5k-5): los clubes salen de las tablas de grupos.
+    "csa-copa-libertadores": ("/league/libertadores/bac", "bac"),
+    "uru-primera": ("/league/uruguayan-championship/gbh", "gbh"),
+    "chi-primera": ("/league/campeonato-nacional/bdf", "bdf"),
+    "col-primera-a": ("/league/liga-betplay/gca", "gca"),
+    "par-primera": ("/league/copa-de-primera/gcb", "gcb"),
+    "csa-copa-sudamericana": ("/league/conmebol-sudamericana/dij", "dij"),
     "arg-primera-nacional": ("/league/primera-nacional/ebj", "ebj"),
     "arg-primera-b": ("/league/primera-b-metropolitana/fahh", "fahh"),
     "arg-federal-a": ("/league/federal-a/fahi", "fahi"),
-    "bra-serie-a": ("/league/brasileirao-serie-a/bbd", "bbd"),
-    "uru-primera": ("/league/uruguayan-championship/gbh", "gbh"),
-    "par-primera": ("/league/copa-de-primera/gcb", "gcb"),
-    "chi-primera": ("/league/campeonato-nacional/bdf", "bdf"),
-    "col-primera-a": ("/league/liga-betplay/gca", "gca"),
-    # Copas continentales (5k-5): los clubes salen de las tablas de grupos.
-    "csa-copa-libertadores": ("/league/libertadores/bac", "bac"),
-    "csa-copa-sudamericana": ("/league/conmebol-sudamericana/dij", "dij"),
     # Copas nacionales por eliminación (sin tabla de grupos): los clubes salen de las ligas del país.
     "arg-copa-argentina": ("/league/copa-argentina/gea", "gea"),
     "bra-copa-do-brasil": ("/league/copa-do-brasil/bbf", "bbf"),
@@ -71,6 +72,7 @@ def collect(
     max_new: int | None = None,
     report: dict[str, int] | None = None,
     feeders: tuple[str, ...] = (),  # páginas de las ligas que alimentan una copa por eliminación
+    fresh: set[str] | None = None,  # páginas de equipo ya bajadas en esta corrida: no se piden otra vez
 ) -> dict[str, list[dict[str, Any]]]:
     """Tablas de la liga para la temporada. `max_new`: tope de páginas de partido nuevas por corrida."""
     league = pd.next_data(client.get(pd.BASE_URL + path, use_cache=False).text())["data"]
@@ -85,7 +87,9 @@ def collect(
     for t in {t["id"]: t for t in teams if t.get("url_name")}.values():
         try:
             url = f"{pd.BASE_URL}/team/{t['url_name']}/{t['id']}"
-            data = pd.next_data(client.get(url, use_cache=False).text())["data"]
+            data = pd.next_data(client.get(url, use_cache=fresh is not None and url in fresh).text())["data"]
+            if fresh is not None:
+                fresh.add(url)
         except ERRORS:
             continue
         refs.update(
@@ -101,22 +105,26 @@ def collect(
         if ref.game_id in seen:
             continue
         seen.add(ref.game_id)
-        if max_new is not None and new >= max_new and not client.is_cached(pd.BASE_URL + ref.path):
+        url = pd.BASE_URL + ref.path
+        cached = client.is_cached(url)
+        if max_new is not None and new >= max_new and not cached:
             pending += 1
             continue
+        new += 0 if cached else 1  # cuenta el intento: una página que falla también gasta tiempo
         try:
-            result = client.get(pd.BASE_URL + ref.path)
-            raw = pd.next_data(result.text())["initialData"]["game"]
-        except ERRORS:
-            continue
-        new += 0 if result.from_cache else 1
-        queue.extend(pd.league_head_to_head_refs(raw, season_year, league_id))
-        game = pd.parse_league_game(raw, season_year, names, league_id)
+            raw = pd.next_data(client.get(url).text())["initialData"]["game"]
+            more = pd.league_head_to_head_refs(raw, season_year, league_id)
+            game = pd.parse_league_game(raw, season_year, names, league_id)
+            stats = pd.parse_team_stats(raw) if game is not None else {}
+            players = pd.parse_player_lines(raw) if game is not None else []
+        except (*ERRORS, TypeError, AttributeError, IndexError):
+            continue  # una página rara se saltea; no corta la liga
+        queue.extend(more)
         if game is not None:
             games.append(game)
-            team_stats[game.ext_id] = {names[t]: v for t, v in pd.parse_team_stats(raw).items() if t in names}
+            team_stats[game.ext_id] = {names[t]: v for t, v in stats.items() if t in names}
             pair = {game.home_team: game.away_team, game.away_team: game.home_team}
-            for line in pd.parse_player_lines(raw):
+            for line in players:
                 team = names.get(line.pop("team_id"))
                 if team in pair:
                     base = {

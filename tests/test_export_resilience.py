@@ -214,6 +214,21 @@ def test_without_promiedos_tables_the_published_players_are_kept(
     assert not list(tmp_path.rglob("league_player_match.parquet"))
 
 
+def test_without_promiedos_the_published_liga_profesional_results_are_kept(
+    quiet_run: dict[str, Any], tmp_path: Path, monkeypatch
+) -> None:
+    game = {"source": "promiedos", "match_date": "2026-02-01", "home_team": "A", "away_team": "B"}
+    monkeypatch.setattr(ex, "fetch_view", lambda u, k, c, view: [game] if view == "league_result" else [])
+
+    def broken() -> Any:
+        raise TypeError("rota")
+
+    monkeypatch.setattr(ex, "league_promiedos_rows", broken)
+    assert ex.main(["--out", str(tmp_path), "--push"]) == 1
+    # Sin los minutos de gol de Promiedos, el archivo de la Liga Profesional quedaría peor: no se reescribe.
+    assert not list(tmp_path.rglob("league_result.parquet"))
+
+
 def test_push_without_hf_token_fails_before_collecting(
     quiet_run: dict[str, Any], tmp_path: Path, monkeypatch
 ) -> None:

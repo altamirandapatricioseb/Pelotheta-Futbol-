@@ -1000,6 +1000,10 @@ def main(argv: list[str] | None = None) -> int:
             [] if names_missing else unify_club_names(rows, other_leagues.get("league_standing", []))
         )
     skip = LEAGUE_PLAYER_VIEWS | {"league_player_projection"} if names_missing else set()
+    # Los resultados de la Liga Profesional suman minutos de gol y partidos de Promiedos: si esa liga no
+    # llegó, su archivo saldría peor que el publicado y se lo deja como estaba.
+    if "Promiedos" in failed or FOCUS_LEAGUE in LEAGUE_ERRORS:
+        skip = skip | {"league_result"}
 
     with httpx.Client(timeout=TIMEOUT) as client:
         fetch = supabase_fetch(lambda view: fetch_view(url, key, client, view), league_rows, other_leagues)

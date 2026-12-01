@@ -1,7 +1,10 @@
 import 'server-only';
 
+import { getClubSituationMatches } from '@/lib/data/archive/situations';
 import type { DataResult } from '@/lib/data/players';
+import type { SelectedTeam } from '@/lib/selected-team';
 import {
+  forTeam,
   MATCH_STATS,
   METRICS,
   type MainMetric,
@@ -9,6 +12,7 @@ import {
   type SituationMatch,
   type SituationRow,
 } from '@/lib/situations/board';
+import { aggregateRows, ESTIMATED, situationMembers, type SituMatch } from '@/lib/situations/compute';
 import { createApiClient } from '@/lib/supabase/server';
 
 const PAGE = 1000;
@@ -49,23 +53,114 @@ export interface Conclusion {
 export interface SituationsData {
   conclusions: Conclusion[];
   cards: SituationCard[];
-  matches: Record<number, SituationMatch>;
-  /** % de victorias de Boca en toda la temporada (la base de cada tarjeta). */
+  /** Por id de partido: número en Boca, id de la fuente en el resto de los clubes. */
+  matches: Record<string, SituationMatch>;
+  /** % de victorias del equipo en toda la temporada (la base de cada tarjeta). */
   baseWinPct: number | null;
 }
 
-/** Catálogo, resultados y partidos de cada fila de las tarjetas de Situaciones (9.6). */
-export async function getSituations(): Promise<DataResult<SituationsData>> {
+type Api = ReturnType<typeof createApiClient>;
+
+/** Catálogo de tarjetas: el mismo para todos los clubes. */
+const catalogQuery = (api: Api) =>
+  api
+    .from('situational_catalog')
+    .select(
+      'card_id, category, title_es, condition_es, params_es, measured_es, required_data, level, available, estimated, reason_es, sort_order, main_metric, extra_metrics',
+    )
+    .order('sort_order')
+    .limit(500);
+type CatalogRow = NonNullable<Awaited<ReturnType<typeof catalogQuery>>['data']>[number];
+
+/** Tarjetas del catálogo con sus filas; `fix` ajusta disponibilidad y textos para otros clubes. */
+function toCards(
+  catalog: CatalogRow[],
+  rowsByCard: Map<string, SituationRow[]>,
+  fix: (c: SituationCard) => SituationCard = (c) => c,
+): SituationCard[] {
+  return catalog.flatMap((c): SituationCard[] =>
+    c.card_id && c.category && c.title_es
+      ? [
+          fix({
+            id: c.card_id,
+            category: c.category,
+            title: c.title_es,
+            condition: c.condition_es ?? '',
+            params: c.params_es ?? '',
+            measured: c.measured_es ?? '',
+            required: c.required_data ?? '',
+            level: c.level ?? 'A',
+            available: c.available ?? false,
+            estimated: c.estimated ?? false,
+            reason: c.reason_es ?? '',
+            extraMetrics: (c.extra_metrics ?? '').split(' ').filter((k) => k in MATCH_STATS),
+            mainMetric: METRIC_IDS.has(c.main_metric ?? '') ? (c.main_metric as MainMetric) : 'win_pct',
+            rows: (rowsByCard.get(c.card_id) ?? []).sort((a, b) => a.order - b.order || a.param.localeCompare(b.param)),
+          }),
+        ]
+      : [],
+  );
+}
+
+/** Situaciones de otro club: las tarjetas calculables, partido por partido, desde el archivo abierto. */
+async function clubSituations(team: SelectedTeam, api: Api): Promise<DataResult<SituationsData>> {
+  const [catalog, archive] = await Promise.all([catalogQuery(api), getClubSituationMatches(team.uid)]);
+  if (catalog.error) return fail(catalog.error.message);
+  if (!archive.ok) return archive;
+  const ms: SituMatch[] = archive.data?.matches ?? [];
+  const { members, missing, computed } = archive.data
+    ? situationMembers(ms, { ...archive.data.ctx, team: team.name })
+    : { members: [], missing: new Map<string, string>(), computed: new Set<string>() };
+  const { rows, baseWinPct } = aggregateRows(members, ms);
+  const none = `No hay partidos de ${team.name} en el archivo abierto`;
+  return {
+    ok: true,
+    data: {
+      // Las conclusiones salen del análisis en Python, que hoy corre solo para Boca.
+      conclusions: [],
+      cards: toCards(catalog.data, rows, (c) => {
+        const ok = c.available && computed.has(c.id);
+        const reason = c.available
+          ? (missing.get(c.id) ?? (ms.length ? `Para ${team.name}, el archivo abierto no trae este dato` : none))
+          : c.reason;
+        return {
+          ...c,
+          title: forTeam(c.title, team.name),
+          condition: forTeam(c.condition, team.name),
+          params: forTeam(c.params, team.name),
+          measured: forTeam(c.measured, team.name),
+          required: forTeam(c.required, team.name),
+          available: ok,
+          estimated: c.estimated || (ok && ESTIMATED.has(c.id)),
+          reason: ok ? '' : forTeam(reason, team.name),
+        };
+      }),
+      matches: Object.fromEntries(
+        ms.map((m) => [
+          m.id,
+          {
+            date: m.date,
+            competition: m.competition,
+            opponent: m.opponent,
+            home: m.home,
+            goalsFor: m.gf,
+            goalsAgainst: m.ga,
+            result: m.gf > m.ga ? 'G' : m.gf === m.ga ? 'E' : 'P',
+          },
+        ]),
+      ),
+      baseWinPct,
+    },
+  };
+}
+
+/** Catálogo, resultados y partidos de cada fila de las tarjetas de Situaciones (9.6) del equipo elegido. */
+export async function getSituations(team: SelectedTeam): Promise<DataResult<SituationsData>> {
   try {
     const api = createApiClient();
+    if (!team.isBoca) return await clubSituations(team, api);
     const [catalog, results, concl] = await Promise.all([
-      api
-        .from('situational_catalog')
-        .select(
-          'card_id, category, title_es, condition_es, params_es, measured_es, required_data, level, available, estimated, reason_es, sort_order, main_metric, extra_metrics',
-        )
-        .order('sort_order')
-        .limit(500),
+      catalogQuery(api),
       api
         .from('situational_result')
         .select(
@@ -87,7 +182,7 @@ export async function getSituations(): Promise<DataResult<SituationsData>> {
 
     // Partidos de cada fila, de a 1000 (el tope de la Data API).
     const members: { card_id: string | null; param_value: string | null; match_id: number | null }[] = [];
-    const matches: Record<number, SituationMatch> = {};
+    const matches: Record<string, SituationMatch> = {};
     for (let from = 0; ; from += PAGE) {
       const { data, error } = await api
         .from('situational_match')
@@ -187,30 +282,7 @@ export async function getSituations(): Promise<DataResult<SituationsData>> {
               ]
             : [],
         ),
-        cards: catalog.data.flatMap((c): SituationCard[] =>
-          c.card_id && c.category && c.title_es
-            ? [
-                {
-                  id: c.card_id,
-                  category: c.category,
-                  title: c.title_es,
-                  condition: c.condition_es ?? '',
-                  params: c.params_es ?? '',
-                  measured: c.measured_es ?? '',
-                  required: c.required_data ?? '',
-                  level: c.level ?? 'A',
-                  available: c.available ?? false,
-                  estimated: c.estimated ?? false,
-                  reason: c.reason_es ?? '',
-                  extraMetrics: (c.extra_metrics ?? '').split(' ').filter((k) => k in MATCH_STATS),
-                  mainMetric: METRIC_IDS.has(c.main_metric ?? '') ? (c.main_metric as MainMetric) : 'win_pct',
-                  rows: (rowsByCard.get(c.card_id) ?? []).sort(
-                    (a, b) => a.order - b.order || a.param.localeCompare(b.param),
-                  ),
-                },
-              ]
-            : [],
-        ),
+        cards: toCards(catalog.data, rowsByCard),
         matches,
         baseWinPct,
       },

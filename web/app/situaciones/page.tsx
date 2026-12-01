@@ -5,24 +5,27 @@ import type { Metadata } from 'next';
 import { SituationsBoard } from '@/components/situations/board';
 import { getSituations } from '@/lib/data/situations';
 import { ErrorNotice } from '@/components/error-notice';
-import { ClubInterface } from '@/components/club/club-interface';
 import { getSelectedTeam } from '@/lib/selected-team';
 import { SEASON } from '@/lib/season';
 
-export const metadata: Metadata = {
-  description: `Más de 100 situaciones de partido de Boca Juniors ${String(SEASON)}: qué pasa cuando empieza perdiendo, cuando convierte primero, con uno menos o según el rival.`,
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const team = await getSelectedTeam();
+  return {
+    description: `Más de 100 situaciones de partido de ${team.name} ${String(SEASON)}: qué pasa cuando empieza perdiendo, cuando convierte primero, con uno menos o según el rival.`,
+  };
+}
 
 export default async function Page() {
   const team = await getSelectedTeam();
-  if (!team.isBoca) return <ClubInterface view="situaciones" uid={team.uid} />;
-  const result = await getSituations();
+  const result = await getSituations(team);
   if (!result.ok) {
     return <ErrorNotice code={result.code} />;
   }
   return (
     <div className="grid gap-10">
       <SituationsBoard
+        // Boca conserva sus textos de siempre («¿qué le pasa a Boca?»).
+        team={team.isBoca ? 'Boca' : team.name}
         cards={result.data.cards}
         matches={result.data.matches}
         baseWinPct={result.data.baseWinPct}

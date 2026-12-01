@@ -60,13 +60,16 @@ function formatDiff(metric: MainMetric, d: number): string {
 type View = 'tarjetas' | 'conclusiones';
 
 export function SituationsBoard({
+  team,
   cards,
   matches,
   baseWinPct,
   conclusions,
 }: {
+  /** Nombre del equipo elegido: los textos dicen su nombre en lugar de «Boca». */
+  team: string;
   cards: SituationCard[];
-  matches: Record<number, SituationMatch>;
+  matches: Record<string, SituationMatch>;
   baseWinPct: number | null;
   conclusions: Conclusion[];
 }) {
@@ -122,8 +125,8 @@ export function SituationsBoard({
               <span className="title-trace">Situaciones</span>
             </h1>
             <p className="mt-2 max-w-[70ch] text-muted">
-              Cuando pasa algo en un partido, ¿qué le pasa a Boca? {cards.length} tarjetas, {withData} con datos. Cada
-              fila junta los partidos en que se dio esa situación y los compara con la temporada completa de Boca
+              Cuando pasa algo en un partido, ¿qué le pasa a {team}? {cards.length} tarjetas, {withData} con datos. Cada
+              fila junta los partidos en que se dio esa situación y los compara con la temporada completa de {team}
               {baseWinPct !== null ? ` (ganó el ${N0.format(baseWinPct)} % de sus partidos)` : ''}.
             </p>
           </div>
@@ -154,6 +157,7 @@ export function SituationsBoard({
 
         {view === 'conclusiones' ? (
           <ConclusionsView
+            team={team}
             conclusions={conclusions}
             onShowCards={() => {
               setView('tarjetas');
@@ -161,7 +165,7 @@ export function SituationsBoard({
           />
         ) : (
           <>
-            <ReadingGuide />
+            <ReadingGuide team={team} />
 
             <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Búsqueda, filtros y orden">
               <label className="chip focus-ring min-w-0 cursor-text">
@@ -309,7 +313,7 @@ export function SituationsBoard({
 }
 
 /** Cómo leer una fila: qué es cada número, qué compara la flecha y qué son los pp. */
-function ReadingGuide() {
+function ReadingGuide({ team }: { team: string }) {
   return (
     <details className="reading-guide" open>
       <summary className="focus-ring">Cómo leer las tarjetas</summary>
@@ -324,7 +328,7 @@ function ReadingGuide() {
         <div>
           <dt>Flecha y diferencia</dt>
           <dd>
-            Contra el promedio de Boca en toda la temporada. Verde: mejor que su temporada. Rojo: peor. En goles en
+            Contra el promedio de {team} en toda la temporada. Verde: mejor que su temporada. Rojo: peor. En goles en
             contra, menos es mejor.
           </dd>
         </div>
@@ -395,9 +399,9 @@ export function fillText(c: Conclusion): string {
     .replaceAll('{n}', N0.format(c.n));
 }
 
-export function basisText(c: Conclusion): string {
+export function basisText(c: Conclusion, team = 'Boca'): string {
   if (c.kind === 'liga')
-    return `Boca en sus ${N0.format(c.n)} partidos (liga y copas) contra el promedio de los 30 clubes de la liga · quedaría en el percentil ${N0.format(c.percentile ?? 0)}`;
+    return `${team} en sus ${N0.format(c.n)} partidos (liga y copas) contra el promedio de los 30 clubes de la liga · quedaría en el percentil ${N0.format(c.percentile ?? 0)}`;
   if (c.kind === 'competencia')
     return `Promedio por partido en las copas (${N0.format(c.n)} partidos) dividido por el de la liga`;
   if (c.kind === 'cuota')
@@ -413,20 +417,29 @@ function linkFor(c: Conclusion): string | null {
   return c.link.startsWith('eq_') ? `/estadistica/${c.link}?entidad=equipo` : `/jugadores?estadistica=${c.link}`;
 }
 
-function ConclusionsView({ conclusions, onShowCards }: { conclusions: Conclusion[]; onShowCards: () => void }) {
+function ConclusionsView({
+  team,
+  conclusions,
+  onShowCards,
+}: {
+  team: string;
+  conclusions: Conclusion[];
+  onShowCards: () => void;
+}) {
   const [scope, setScope] = useState<'equipo' | 'jugadores'>('equipo');
   const [player, setPlayer] = useState('');
   const [tone, setTone] = useState<Conclusion['tone'] | ''>('');
   if (!conclusions.length)
     return <p className="text-muted">Todavía no hay conclusiones calculadas para esta temporada.</p>;
 
-  const team = conclusions.filter((c) => c.entityId === 0);
+  const teamItems = conclusions.filter((c) => c.entityId === 0);
   const players = conclusions.filter((c) => c.entityId > 0);
   const names = [...new Set(players.map((c) => c.playerName ?? ''))].filter(Boolean).sort((a, b) => a.localeCompare(b));
-  const pool = (scope === 'equipo' ? team : players).filter(
+  const pool = (scope === 'equipo' ? teamItems : players).filter(
     (c) => (!tone || c.tone === tone) && (scope === 'equipo' || !player || c.playerName === player),
   );
-  const count = (t: Conclusion['tone']) => (scope === 'equipo' ? team : players).filter((c) => c.tone === t).length;
+  const count = (t: Conclusion['tone']) =>
+    (scope === 'equipo' ? teamItems : players).filter((c) => c.tone === t).length;
   const POSITIONS = ['Arquero', 'Defensor', 'Mediocampista', 'Delantero'];
   const PLURAL: Record<string, string> = {
     Arquero: 'Arqueros',
@@ -453,7 +466,7 @@ function ConclusionsView({ conclusions, onShowCards }: { conclusions: Conclusion
     <div className="grid gap-6">
       <div className="grid gap-3">
         <p className="max-w-[75ch] text-sm text-muted">
-          Cada conclusión sale de los partidos de Boca en todas las competiciones (liga y copas). El equipo se compara
+          Cada conclusión sale de los partidos de {team} en todas las competiciones (liga y copas). El equipo se compara
           con los 30 clubes de la liga, las copas con la liga y cada jugador con el resto del plantel. Se recalculan en
           cada actualización: si los números cambian, cambia la conclusión y su color.
         </p>
@@ -540,7 +553,7 @@ function ConclusionsView({ conclusions, onShowCards }: { conclusions: Conclusion
                     {c.title}
                   </p>
                   <p className="concl__text">{fillText(c)}</p>
-                  <p className="text-xs text-muted">{basisText(c)}</p>
+                  <p className="text-xs text-muted">{basisText(c, team)}</p>
                   {href ? (
                     <Link href={href} className="text-xs font-semibold text-link focus-ring">
                       Ver la estadística
@@ -573,7 +586,7 @@ function SituationCardView({
   index,
 }: {
   card: SituationCard;
-  matches: Record<number, SituationMatch>;
+  matches: Record<string, SituationMatch>;
   index: number;
 }) {
   const [openRow, setOpenRow] = useState<string | null>(null);
@@ -683,9 +696,9 @@ function SituationCardView({
               {opened.matchIds.map((id) => {
                 const m = matches[id];
                 return m ? (
-                  <tr key={id}>
+                  <tr key={String(id)}>
                     <td>
-                      <Link href={`/partido/${String(id)}`} className="focus-ring hover:underline">
+                      <Link href={`/partido/${encodeURIComponent(String(id))}`} className="focus-ring hover:underline">
                         {m.date.split('-').reverse().join('/')}
                       </Link>
                     </td>

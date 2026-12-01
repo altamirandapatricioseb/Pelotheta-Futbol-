@@ -1,6 +1,8 @@
 // Tablero de Situaciones (Interfaz 4, 9.6): tipos, filtros y orden de las tarjetas.
 // Funciones puras y testeadas; el lienzo (zoom, arrastre, minimapa) vive en el componente.
 
+import type { Id } from '@/lib/team-cookie';
+
 export interface SituationRow {
   param: string;
   order: number;
@@ -17,12 +19,13 @@ export interface SituationRow {
   ga: number;
   cleanPct: number;
   scoredPct: number;
-  /** Base de Boca en toda la temporada para las otras métricas. */
+  /** Base del equipo en toda la temporada para las otras métricas. */
   base2: { ppg: number; gf: number; ga: number; clean: number };
   /** Promedio de estadísticas del partido en esos partidos y en toda la temporada. */
   stats: Record<string, number>;
   baseStats: Record<string, number>;
-  matchIds: number[];
+  /** Número en Boca (Supabase); id de la fuente (`egdchha`) en el resto de los clubes. */
+  matchIds: Id[];
 }
 
 export type MainMetric = 'win_pct' | 'ppg' | 'goal_diff' | 'gf' | 'ga' | 'clean_pct';
@@ -84,6 +87,9 @@ export const CATEGORY_NAMES: Record<string, string> = {
 };
 
 const fold = (text: string) => text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+/** Los textos del catálogo están escritos para Boca: con otro club, su nombre en lugar de «Boca». */
+export const forTeam = (text: string, team: string) => text.replace(/\bBoca\b/g, team);
 
 export function filterCards(cards: readonly SituationCard[], f: CardFilters): SituationCard[] {
   const query = f.query ? fold(f.query.trim()) : '';

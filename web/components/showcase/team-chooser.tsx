@@ -2,19 +2,18 @@
 
 // Selector de equipo en tres pantallas: país, categoría y equipo. Cada paso es una URL
 // (/elegir?pais=…&categoria=…&equipo=…), así que el botón «atrás» funciona y se puede compartir.
-// Lo que no tiene datos se ve pero no se puede elegir. Al final, todas las interfaces.
+// Lo que no tiene datos se ve pero no se puede elegir. Al elegir el equipo se entra directo a las
+// interfaces: desde el header se navegan todas.
 
 import { AnimatePresence, motion, MotionConfig, stagger, type Variants } from 'motion/react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect } from 'react';
 
-import { TEAM_NAME, TEAM_PHOTO_SRC } from '@/config/brand';
 import { categoryAvailable, countryAvailable, resolveChoice, type Category, type Country } from '@/config/teams';
 
 import { TEAM_COOKIE } from '@/lib/team-cookie';
 
-import { InterfaceGrid } from './interface-cards';
 import { SEASON } from '@/lib/season';
 
 const EASE = [0.16, 1, 0.3, 1] as const;
@@ -80,7 +79,7 @@ export function TeamChooser({ countries }: { countries: readonly Country[] }) {
   useEffect(() => {
     if (!team) return;
     document.cookie = `${TEAM_COOKIE}=${team.slug}; path=/; max-age=31536000; samesite=lax`;
-    router.refresh();
+    router.replace('/graficos');
   }, [team, router]);
   const step = team ? 3 : category ? 2 : country ? 1 : 0;
   const title = ['Elegí el país', 'Elegí la categoría', 'Elegí el equipo', team?.name ?? ''][step] ?? '';
@@ -165,28 +164,8 @@ export function TeamChooser({ countries }: { countries: readonly Country[] }) {
 
         <AnimatePresence mode="wait" initial={false}>
           <motion.section key={step} variants={SCREEN} initial="hidden" animate="show" exit="exit" aria-live="polite">
-            {step < 3 ? (
-              <>
-                <h1 className="show-title">{title}</h1>
-                <ul className="show-tiles">{tiles(country, category)}</ul>
-              </>
-            ) : (
-              <>
-                <div className="show-chosen">
-                  {TEAM_PHOTO_SRC && team?.name === TEAM_NAME ? (
-                    // eslint-disable-next-line @next/next/no-img-element -- escudo local chico
-                    <img src={TEAM_PHOTO_SRC} alt="" width={72} height={72} />
-                  ) : null}
-                  <div>
-                    <h1 className="show-title">{title}</h1>
-                    <p className="text-muted mt-2">
-                      {category?.name}, {country?.name}. Temporada {SEASON}, partidos oficiales.
-                    </p>
-                  </div>
-                </div>
-                <InterfaceGrid />
-              </>
-            )}
+            <h1 className="show-title">{title}</h1>
+            {step < 3 ? <ul className="show-tiles">{tiles(country, category)}</ul> : null}
           </motion.section>
         </AnimatePresence>
       </div>

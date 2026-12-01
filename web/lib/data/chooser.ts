@@ -26,8 +26,12 @@ export async function getChooserCountries(): Promise<Country[]> {
           .map((c) => ({ slug: c.uid, name: c.name, available: true })),
       }));
       const bySlug = new Map(fromArchive.map((k) => [k.slug, k]));
-      const fixed = country.categories.map((k) => bySlug.get(k.slug) ?? k);
-      const known = new Set(country.categories.map((k) => k.slug));
+      // La lista fija y el archivo pueden nombrar distinto la misma categoría («federal-a» y «Torneo Federal A»).
+      const fixed = country.categories.map((k) => {
+        const found = bySlug.get(k.slug) ?? bySlug.get(slug(k.name));
+        return found ? { ...found, slug: k.slug } : k;
+      });
+      const known = new Set(country.categories.flatMap((k) => [k.slug, slug(k.name)]));
       return { ...country, categories: [...fixed, ...fromArchive.filter((k) => !known.has(k.slug))] };
     }),
   );

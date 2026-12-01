@@ -157,7 +157,7 @@ const countryTables = cache(async (country: string) => {
     add(row.home_team, league);
     add(row.away_team, league);
   }
-  for (const { row, league } of profiled.flat()) add(row.team_name, league);
+  for (const { row, league } of profiled.flat()) if (!isCup(league)) add(row.team_name, league);
   return { clubs: [...clubs.values()] };
 });
 
@@ -226,7 +226,8 @@ export async function listClubs(country = 'ARG'): Promise<ArchiveResult<ClubLink
     const { clubs } = await countryTables(country);
     const prefix = country.toLowerCase();
     // Dos grafías del mismo club («Unión» y «Union») dan el mismo id: queda una sola.
-    const unique = new Map(clubs.map((c) => [`${prefix}-${slug(c.name)}`, c]));
+    const unique = new Map<string, (typeof clubs)[number]>();
+    for (const c of clubs) if (!unique.has(`${prefix}-${slug(c.name)}`)) unique.set(`${prefix}-${slug(c.name)}`, c);
     const data = [...unique].map(([uid, c]) => ({
       uid,
       name: c.name,

@@ -13,7 +13,9 @@ export async function clubRedirect(request: Request, uid: string, path: (id?: st
   const team = await teamFromUid(uid);
   // 307 y sin caché: una redirección permanente quedaría guardada en el navegador y la próxima visita no
   // volvería a fijar el club.
-  const response = NextResponse.redirect(new URL(path(id), request.url), 307);
+  const url = new URL(path(id), request.url);
+  if (url.pathname !== '/equipo') url.searchParams.set('club', team.uid); // fichas: el club va en la URL
+  const response = NextResponse.redirect(url, 307);
   response.headers.set('Cache-Control', 'no-store');
   response.cookies.set(TEAM_COOKIE, team.uid, { path: '/', maxAge: 31_536_000, sameSite: 'lax' });
   return response;

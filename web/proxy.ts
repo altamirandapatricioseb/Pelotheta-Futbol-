@@ -1,14 +1,32 @@
 import { NextResponse, type NextRequest } from 'next/server';
 
 import { isScannerPath } from '@/lib/security/blocklist';
+import { BOCA_UID, CLUB_UID_RE, TEAM_COOKIE } from '@/lib/team-cookie';
 import { buildCsp, createNonce } from '@/lib/security/csp';
 
 // El proxy (antes "middleware") agrega la CSP con nonce y corta con 404 las sondas de escáneres
 // (lib/security/blocklist.ts). Ninguna protección del
 // sistema depende de él: la última línea de defensa es la RLS de la base (sección 14.3,
 // por vulnerabilidades como CVE-2025-29927, que permitía saltear el middleware).
+// Fichas y desgloses: el id (partido, jugador) es del club elegido. El club va en la URL (`?club=`) para
+// que un enlace compartido muestre lo mismo a quien lo abra, aunque tenga otro club elegido.
+const DETAIL = /^\/(partido|jugador|valor|alternativas|estadistica)\/[^/]+$|^\/ojeador\/informe$/;
+
 export function proxy(request: NextRequest) {
   if (isScannerPath(request.nextUrl.pathname)) return new NextResponse(null, { status: 404 });
+  const chosen = request.cookies.get(TEAM_COOKIE)?.value;
+  let club: string | null = null;
+  if (DETAIL.test(request.nextUrl.pathname)) {
+    club = request.nextUrl.searchParams.get('club');
+    if (club === null || !CLUB_UID_RE.test(club)) {
+      const url = request.nextUrl.clone();
+      url.searchParams.set('club', chosen && CLUB_UID_RE.test(chosen) ? chosen : BOCA_UID);
+      return NextResponse.redirect(url, 307);
+    }
+    // Esta respuesta ya se arma con el club del enlace; la cookie lo deja elegido para el resto.
+    if (club !== chosen) request.cookies.set(TEAM_COOKIE, club);
+    else club = null;
+  }
   const nonce = createNonce();
   const supabaseOrigin = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL ?? 'https://invalid.supabase.co').origin;
   const csp = buildCsp({ nonce, isDev: process.env.NODE_ENV === 'development', supabaseOrigin });
@@ -20,6 +38,7 @@ export function proxy(request: NextRequest) {
 
   const response = NextResponse.next({ request: { headers: requestHeaders } });
   response.headers.set('Content-Security-Policy', csp);
+  if (club) response.cookies.set(TEAM_COOKIE, club, { path: '/', maxAge: 31_536_000, sameSite: 'lax' });
   return response;
 }
 

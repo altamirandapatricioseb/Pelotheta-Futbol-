@@ -1,18 +1,20 @@
 // Desglose de una estadística dentro de Comparar (9.7 y 9.8): las ventanas se arman en el
 // navegador a partir de la serie partido a partido de cada jugador (`api.stat_series`), así las
 // dos columnas (jugador principal y el otro) usan exactamente las mismas reglas. Las ventanas de
-// días se miden hacia atrás desde el último partido cargado de Boca, no desde hoy.
+// días se miden hacia atrás desde el último partido cargado del club, no desde hoy.
 
 import type { StatDef } from '@/lib/stats/catalog';
+import type { Id } from '@/lib/team-cookie';
 
 export interface BreakdownPoint {
-  matchId: number;
+  /** Número en Boca; id del partido en su fuente en el resto de los clubes. */
+  matchId: Id;
   date: string;
   competitionCode: string;
   competition: string;
   opponent: string;
   home: boolean;
-  /** G, E o P (resultado de Boca). */
+  /** G, E o P (resultado del club). */
   result: string;
   minutes: number | null;
   /** Titular (true), entró desde el banco (false) o sin dato (null). */
@@ -154,7 +156,7 @@ export function breakdownWindows(points: readonly BreakdownPoint[], stat: StatDe
     },
     {
       id: 'resultado',
-      title: 'Por resultado de Boca',
+      title: 'Por resultado del equipo',
       windows: [
         ...win(
           'G',
@@ -217,7 +219,7 @@ export function breakdownWindows(points: readonly BreakdownPoint[], stat: StatDe
 }
 
 export interface MergedMatch {
-  matchId: number;
+  matchId: Id;
   date: string;
   opponent: string;
   competition: string;
@@ -233,7 +235,7 @@ export interface MergedMatch {
 
 /** Partidos de los dos jugadores unidos por partido, del más reciente al más viejo. */
 export function mergeMatches(a: readonly BreakdownPoint[], b: readonly BreakdownPoint[]): MergedMatch[] {
-  const out = new Map<number, MergedMatch>();
+  const out = new Map<Id, MergedMatch>();
   for (const [list, side] of [
     [a, 'a'],
     [b, 'b'],

@@ -9,27 +9,23 @@ import { CompareView, type BreakdownData } from '@/components/compare/compare-vi
 import { parseRefs, PERIODS, windowCode, type Period } from '@/lib/compare/compare';
 import { getCatalog } from '@/lib/data/catalog';
 import { getBreakdown, getPlayerPositions } from '@/lib/data/compare';
-import { getCompetitions, getPlayerMaster } from '@/lib/data/players';
+import { getCompetitions, getLeagueReference, getPlayerMaster } from '@/lib/data/players';
 import { ErrorNotice } from '@/components/error-notice';
-import { ClubInterface } from '@/components/club/club-interface';
 import { getSelectedTeam } from '@/lib/selected-team';
-import { redirect } from 'next/navigation';
+import { ID_RE, toId } from '@/lib/team-cookie';
 
 export const metadata: Metadata = {
   description:
-    'Comparación de un jugador de Boca Juniors contra la media del equipo, de una línea, de su posición u otro jugador, por categoría y con el desglose de cada estadística.',
+    'Comparación de un jugador contra la media del equipo, de una línea, de su posición, de su línea en la liga u otro jugador, por categoría y con el desglose de cada estadística.',
 };
 
 const PERIOD_IDS = PERIODS.map((p) => p.id) as [Period, ...Period[]];
 
-// Los parámetros de la URL vienen de afuera: se validan antes de usarlos (14.3).
+// Los parámetros de la URL vienen de afuera: se validan antes de usarlos (14.3). Los ids de jugador
+// pueden ser texto (fuente de otro club); cada referencia de `con` se valida otra vez en parseRefs.
 const searchSchema = z.object({
-  jugador: z.coerce.number().int().positive().optional().catch(undefined),
-  con: z
-    .string()
-    .regex(/^[a-z0-9,-]{1,120}$/)
-    .optional()
-    .catch(undefined),
+  jugador: z.string().regex(ID_RE).transform(toId).optional().catch(undefined),
+  con: z.string().max(300).optional().catch(undefined),
   vista: z
     .string()
     .regex(/^[a-z]{3,20}$/)
@@ -42,7 +38,7 @@ const searchSchema = z.object({
   periodo: z.enum(PERIOD_IDS).catch('temporada'),
   comp: z
     .string()
-    .regex(/^[a-z0-9_]{1,60}$/)
+    .regex(/^[a-z0-9_-]{1,60}$/)
     .catch('todas'),
   modo: z.enum(['totales', 'por90']).catch('por90'),
   min: z.coerce.number().int().min(0).max(6000).catch(180),
@@ -58,17 +54,6 @@ const one = (v: string | string[] | undefined) => (typeof v === 'string' ? v : u
 
 export default async function CompararPage({ searchParams }: PageProps) {
   const team = await getSelectedTeam();
-  if (!team.isBoca) {
-    // Otro club: elige dos jugadores de la liga y los compara en la ficha del primero.
-    const raw = await searchParams;
-    const id = z.string().min(1).max(120);
-    const a = id.safeParse(raw.a);
-    const b = id.safeParse(raw.b);
-    if (a.success && b.success) {
-      redirect(`/club/${team.uid}/jugador/${encodeURIComponent(a.data)}?vs=${encodeURIComponent(b.data)}`);
-    }
-    return <ClubInterface view="comparar" uid={team.uid} />;
-  }
   const raw = await searchParams;
   const params = searchSchema.parse({
     jugador: one(raw.jugador),
@@ -85,11 +70,12 @@ export default async function CompararPage({ searchParams }: PageProps) {
   // Los últimos 5 o 10 partidos y el último mes son de todas las competiciones.
   const competition = params.periodo === 'temporada' ? params.comp : 'todas';
   const refs = parseRefs(params.con);
-  const [players, catalog, positions, competitions] = await Promise.all([
-    getPlayerMaster(windowCode(params.periodo, competition)),
+  const [players, catalog, positions, competitions, league] = await Promise.all([
+    getPlayerMaster(team, windowCode(params.periodo, competition)),
     getCatalog('player'),
-    getPlayerPositions(),
-    getCompetitions(),
+    getPlayerPositions(team),
+    getCompetitions(team),
+    getLeagueReference(team),
   ]);
   const failed = [players, catalog, positions].flatMap((r) => (r.ok ? [] : [r]))[0];
   const main = players.ok ? players.data.find((p) => p.playerId === params.jugador) : undefined;
@@ -100,15 +86,15 @@ export default async function CompararPage({ searchParams }: PageProps) {
   if (params.vista === 'desglose' && main && stat) {
     const other = refs.find((r) => r.kind === 'jugador')?.playerId;
     const ids = [main.playerId, ...(other !== undefined && other !== main.playerId ? [other] : [])];
-    const result = await getBreakdown(stat.id, ids);
+    const result = await getBreakdown(team, stat.id, ids);
     if (result.ok) breakdown = { statId: stat.id, playerIds: ids, ...result.data };
   }
 
-  // Con otro jugador elegido: sus calificaciones partido a partido para las pruebas de dos muestras.
+  // Con otro jugador del plantel: sus calificaciones partido a partido para las pruebas de dos muestras.
   const otherId = refs.find((r) => r.kind === 'jugador')?.playerId;
   const pair =
     main && otherId !== undefined && otherId !== main.playerId
-      ? await Promise.all([getPlayerDetail(main.playerId), getPlayerDetail(otherId)])
+      ? await Promise.all([getPlayerDetail(team, main.playerId), getPlayerDetail(team, otherId)])
       : null;
   const ratingsOf = (d: Awaited<ReturnType<typeof getPlayerDetail>>) =>
     d?.ok
@@ -127,16 +113,19 @@ export default async function CompararPage({ searchParams }: PageProps) {
             <span className="title-trace">Comparar</span>
           </h1>
           <p className="mt-2 text-muted">
-            Un jugador contra la media del equipo, de una línea, de su posición u otro jugador, por categoría
+            {team.name} · un jugador contra la media del equipo, de una línea, de su posición u otro jugador, por
+            categoría
           </p>
         </div>
-        <ExcelDownloads />
+        <ExcelDownloads team={team} />
       </div>
       {failed ? (
         <ErrorNotice code={failed.code} />
       ) : players.ok && catalog.ok && positions.ok && players.data.length ? (
         <CompareView
+          teamName={team.name}
           players={players.data}
+          league={league.ok ? league.data : []}
           catalog={catalog.data}
           positions={positions.data}
           competitions={competitions.ok ? competitions.data : []}

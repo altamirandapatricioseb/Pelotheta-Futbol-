@@ -5,15 +5,16 @@ import { useId, useMemo, useRef, useState } from 'react';
 
 import { lineOf, playersByLine, type PlayerPosition } from '@/lib/compare/compare';
 import type { PlayerRow } from '@/lib/stats/catalog';
+import type { Id } from '@/lib/team-cookie';
 
 interface PlayerPickerProps {
   label: string;
   players: readonly PlayerRow[];
-  positions: ReadonlyMap<number, PlayerPosition>;
-  value: number | null;
-  onChange: (playerId: number | null) => void;
+  positions: ReadonlyMap<Id, PlayerPosition>;
+  value: Id | null;
+  onChange: (playerId: Id | null) => void;
   /** Jugadores que no se ofrecen (por ejemplo, el principal en «otro jugador»). */
-  exclude?: readonly number[];
+  exclude?: readonly Id[];
   placeholder?: string;
   /** Color del jugador en los gráficos (variable --series-N), para la muestra junto al nombre. */
   slot?: number;
@@ -97,7 +98,7 @@ export function PlayerPicker({
           aria-expanded={open}
           aria-controls={listId}
           aria-autocomplete="list"
-          aria-activedescendant={open && flat[active] ? `${id}-op-${String(flat[active].playerId)}` : undefined}
+          aria-activedescendant={open && flat[active] ? `${id}-op-${String(active)}` : undefined}
           autoComplete="off"
           className="picker__input"
           placeholder={selected ? selected.name : placeholder}
@@ -150,7 +151,7 @@ export function PlayerPicker({
                   return (
                     <li
                       key={p.playerId}
-                      id={`${id}-op-${String(p.playerId)}`}
+                      id={`${id}-op-${String(i)}`}
                       role="option"
                       aria-selected={p.playerId === value}
                       className={`picker__option${i === active ? ' picker__option--active' : ''}`}
@@ -167,6 +168,7 @@ export function PlayerPicker({
                         {lineOf(p, positions.get(p.playerId)) ?? 'n/d'}
                         {positions.get(p.playerId)?.role ? ` · ${positions.get(p.playerId)?.role ?? ''}` : ''} ·{' '}
                         {p.minutes} min
+                        {'team' in p && typeof p.team === 'string' ? ` · ${p.team}` : ''}
                       </span>
                     </li>
                   );

@@ -9,21 +9,22 @@ import { PlayerMasterView } from '@/components/players/player-master';
 import { getCatalog, getStatSets } from '@/lib/data/catalog';
 import { getCompetitions, getPlayerMaster } from '@/lib/data/players';
 import { ErrorNotice } from '@/components/error-notice';
-import { ClubInterface } from '@/components/club/club-interface';
 import { getSelectedTeam } from '@/lib/selected-team';
 import { SEASON } from '@/lib/season';
+import { ID_RE, toId } from '@/lib/team-cookie';
 
 export const metadata: Metadata = {
-  description: `Tabla maestra del plantel de Boca Juniors ${String(SEASON)}: estadísticas por categoría, por 90 minutos, métricas propias y proyección.`,
+  description: `Tabla maestra del plantel ${String(SEASON)}: estadísticas por categoría, por 90 minutos, métricas propias y proyección.`,
 };
 
-// Los parámetros de la URL vienen de afuera: se validan antes de usarlos (14.3).
+// Los parámetros de la URL vienen de afuera: se validan antes de usarlos (14.3). La competición puede
+// ser un código de Boca (`liga_profesional`) o de liga del archivo (`bra-serie-a`).
 const searchSchema = z.object({
   comp: z
     .string()
-    .regex(/^[a-z0-9_]{1,60}$/)
+    .regex(/^[a-z0-9_-]{1,60}$/)
     .catch('todas'),
-  jugador: z.coerce.number().int().positive().optional().catch(undefined),
+  jugador: z.string().regex(ID_RE).transform(toId).optional().catch(undefined),
   estadistica: z
     .string()
     .regex(/^[a-z][a-z0-9_]{0,60}$/)
@@ -42,7 +43,6 @@ interface PageProps {
 
 export default async function JugadoresPage({ searchParams }: PageProps) {
   const team = await getSelectedTeam();
-  if (!team.isBoca) return <ClubInterface view="jugadores" uid={team.uid} />;
   const raw = await searchParams;
   const params = searchSchema.parse({
     comp: typeof raw.comp === 'string' ? raw.comp : 'todas',
@@ -51,8 +51,8 @@ export default async function JugadoresPage({ searchParams }: PageProps) {
     conjunto: raw.conjunto,
   });
   const [players, competitions, catalog, sets] = await Promise.all([
-    getPlayerMaster(params.comp),
-    getCompetitions(),
+    getPlayerMaster(team, params.comp),
+    getCompetitions(team),
     getCatalog('player'),
     getStatSets('player'),
   ]);
@@ -67,9 +67,11 @@ export default async function JugadoresPage({ searchParams }: PageProps) {
           <h1 className="page-title">
             <span className="title-trace">Jugadores</span>
           </h1>
-          <p className="mt-2 text-muted">Plantel {SEASON} · partidos oficiales · una categoría por vez</p>
+          <p className="mt-2 text-muted">
+            {team.name} {SEASON} · partidos oficiales · una categoría por vez
+          </p>
         </div>
-        <ExcelDownloads />
+        <ExcelDownloads team={team} />
         <nav aria-label="Competición" className="flex flex-wrap gap-2">
           <CompetitionChip code="todas" label="Todas" active={params.comp === 'todas'} />
           {options.map((c) => (
@@ -122,7 +124,7 @@ function CompetitionChip({
   const short = label.replace('CONMEBOL ', '').replace('Liga Profesional Argentina', 'Liga Profesional');
   return (
     <Link
-      href={code === 'todas' ? '/jugadores' : `/jugadores?comp=${code}`}
+      href={code === 'todas' ? '/jugadores' : `/jugadores?comp=${encodeURIComponent(code)}`}
       className="chip focus-ring"
       aria-current={active ? 'true' : undefined}
       scroll={false}

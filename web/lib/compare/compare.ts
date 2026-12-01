@@ -5,9 +5,12 @@
 // jugador; con otro jugador se pueden sumar medias. Reglas: el jugador principal nunca entra en
 // una media; cada estadística respeta su sentido (`higher_is_better`): «mejor» no es «más alto».
 // La línea y la posición salen de `api.player_position` (mapeo en la tabla `position_zone_map`).
+// Con perfiles de la liga (archivo abierto) se suma la media de su línea en la liga y se puede
+// elegir como otro jugador a cualquiera de la liga.
 
 import type { Slot } from '@/components/charts/primitives';
 import { playerValue, rankAndPercentile, type PlayerRow, type StatDef } from '@/lib/stats/catalog';
+import { ID_RE, toId, type Id } from '@/lib/team-cookie';
 
 export type Line = 'arquero' | 'defensor' | 'mediocampista' | 'delantero';
 export const LINES: { id: Line; plural: string; token: string }[] = [
@@ -17,11 +20,17 @@ export const LINES: { id: Line; plural: string; token: string }[] = [
   { id: 'delantero', plural: 'Delanteros', token: 'delanteros' },
 ];
 
-export type RefKind = 'equipo' | 'linea' | 'posicion' | 'jugador';
+export type RefKind = 'equipo' | 'linea' | 'posicion' | 'liga' | 'jugador';
 export interface RefSpec {
   kind: RefKind;
   line?: Line;
-  playerId?: number;
+  playerId?: Id;
+}
+
+/** Jugador de la liga con perfil (cualquier club), con su club; `own` = es del club elegido. */
+export interface LeaguePlayer extends PlayerRow {
+  team: string;
+  own: boolean;
 }
 export type AverageMode = 'simple' | 'ponderado';
 export type Period = 'temporada' | 'ultimos5' | 'ultimos10' | 'ultimo_mes';
@@ -34,7 +43,7 @@ export const PERIODS: { id: Period; label: string }[] = [
 ];
 
 export interface PlayerPosition {
-  playerId: number;
+  playerId: Id;
   positionRaw: string;
   zone: string | null;
   lane: string | null;
@@ -43,11 +52,12 @@ export interface PlayerPosition {
   level: 'posicion' | 'linea';
 }
 
-/** Las medias, en el orden fijo en que se muestran: equipo, posición y las cuatro líneas. */
+/** Las medias, en el orden fijo en que se muestran: equipo, posición, las cuatro líneas y la liga. */
 export const MEDIAS: RefSpec[] = [
   { kind: 'equipo' },
   { kind: 'posicion' },
   ...LINES.map((l): RefSpec => ({ kind: 'linea', line: l.id })),
+  { kind: 'liga' },
 ];
 
 export const sameRef = (a: RefSpec, b: RefSpec) => a.kind === b.kind && a.line === b.line && a.playerId === b.playerId;
@@ -59,9 +69,10 @@ function token(r: RefSpec): string {
 }
 
 function fromToken(part: string): RefSpec | null {
-  const player = /^jugador-(\d{1,9})$/.exec(part);
-  if (player) return { kind: 'jugador', playerId: Number(player[1]) };
-  if (part === 'equipo' || part === 'posicion') return { kind: part };
+  // El id puede ser texto (fuente de otro club): se valida igual que en la URL de la ficha.
+  const player = /^jugador-(.+)$/.exec(part)?.[1];
+  if (player !== undefined) return ID_RE.test(player) ? { kind: 'jugador', playerId: toId(player) } : null;
+  if (part === 'equipo' || part === 'posicion' || part === 'liga') return { kind: part };
   const line = LINES.find((l) => l.token === part);
   return line ? { kind: 'linea', line: line.id } : null;
 }
@@ -100,7 +111,8 @@ export function refsToParam(refs: readonly RefSpec[]): string {
 export function refSlot(r: RefSpec): Slot {
   if (r.kind === 'jugador') return 2;
   if (r.kind === 'equipo') return 4;
-  if (r.kind === 'posicion') return 5;
+  // La liga comparte el amarillo de la posición: es su posición medida en toda la liga (no hay otro color libre).
+  if (r.kind === 'posicion' || r.kind === 'liga') return 5;
   return (6 + LINES.findIndex((l) => l.id === r.line)) as Slot;
 }
 
@@ -130,7 +142,7 @@ export function isGoalkeeper(row: PlayerRow, position: PlayerPosition | undefine
 export function referencePool(
   players: readonly PlayerRow[],
   main: PlayerRow,
-  positions: ReadonlyMap<number, PlayerPosition>,
+  positions: ReadonlyMap<Id, PlayerPosition>,
   minMinutes: number,
 ): PlayerRow[] {
   const keeper = isGoalkeeper(main, positions.get(main.playerId));
@@ -149,16 +161,25 @@ export function referenceMembers(
   spec: RefSpec,
   main: PlayerRow,
   players: readonly PlayerRow[],
-  positions: ReadonlyMap<number, PlayerPosition>,
+  positions: ReadonlyMap<Id, PlayerPosition>,
   minMinutes: number,
+  league: readonly LeaguePlayer[] = [],
 ): PlayerRow[] {
   if (spec.kind === 'jugador') {
-    const other = players.find((p) => p.playerId === spec.playerId);
+    const other = findPlayer([...players, ...league], spec.playerId);
     return other && other.playerId !== main.playerId ? [other] : [];
   }
   const mine = positions.get(main.playerId);
   const base = players.filter((p) => p.playerId !== main.playerId && p.minutes >= minMinutes);
   switch (spec.kind) {
+    case 'liga': {
+      // Los de su línea en toda la liga (perfiles de 450 minutos o más), sin su propio perfil.
+      const line = lineOf(main, mine);
+      const self = searchable(main.name);
+      return league.filter(
+        (p) => p.minutes >= minMinutes && p.position === line && !(p.own && searchable(p.name) === self),
+      );
+    }
     case 'equipo':
       return base.filter((p) => !isGoalkeeper(p, positions.get(p.playerId)));
     case 'linea':
@@ -168,16 +189,20 @@ export function referenceMembers(
   }
 }
 
+const findPlayer = (players: readonly PlayerRow[], id: Id | undefined) => players.find((p) => p.playerId === id);
+
 /** Por qué una referencia no se puede usar con este jugador (null si se puede). */
 export function refProblem(
   spec: RefSpec,
   main: PlayerRow,
-  positions: ReadonlyMap<number, PlayerPosition>,
+  positions: ReadonlyMap<Id, PlayerPosition>,
   players: readonly PlayerRow[],
+  league: readonly LeaguePlayer[] = [],
 ): string | null {
   if (spec.kind === 'posicion') return positions.get(main.playerId)?.role ? null : 'su posición no está informada';
+  if (spec.kind === 'liga') return league.length ? null : 'no hay perfiles de la liga';
   if (spec.kind !== 'jugador') return null;
-  const other = players.find((p) => p.playerId === spec.playerId);
+  const other = findPlayer([...players, ...league], spec.playerId);
   if (!other) return 'el otro jugador no jugó en este período';
   return other.playerId === main.playerId ? 'es el mismo jugador' : null;
 }
@@ -187,6 +212,7 @@ export function referenceLabel(
   spec: RefSpec,
   mine: PlayerPosition | undefined,
   players: readonly PlayerRow[],
+  league: readonly LeaguePlayer[] = [],
 ): { long: string; short: string } {
   switch (spec.kind) {
     case 'equipo':
@@ -197,9 +223,12 @@ export function referenceLabel(
     }
     case 'posicion':
       return { long: `Media de la posición (${mine?.role ?? 'n/d'})`, short: mine?.role ?? 'Posición' };
+    case 'liga':
+      return { long: 'Media de su línea en la liga (perfiles)', short: 'Liga' };
     case 'jugador': {
-      const other = players.find((p) => p.playerId === spec.playerId);
-      return { long: other?.name ?? 'Jugador', short: other?.shortName ?? other?.name ?? 'Jugador' };
+      const other = findPlayer([...players, ...league], spec.playerId);
+      const club = other && 'team' in other && typeof other.team === 'string' ? ` (${other.team})` : '';
+      return { long: `${other?.name ?? 'Jugador'}${club}`, short: other?.shortName ?? other?.name ?? 'Jugador' };
     }
   }
 }
@@ -212,7 +241,7 @@ export function searchable(text: string): string {
 /** Jugadores agrupados por línea (arqueros, defensores, mediocampistas, delanteros), por minutos. */
 export function playersByLine(
   players: readonly PlayerRow[],
-  positions: ReadonlyMap<number, PlayerPosition>,
+  positions: ReadonlyMap<Id, PlayerPosition>,
   query = '',
 ): { line: string; players: PlayerRow[] }[] {
   const q = searchable(query);
@@ -433,8 +462,9 @@ export function comparableStats(catalog: readonly StatDef[], lines: ReadonlySet<
 export function comparedLines(
   main: PlayerRow,
   refs: readonly RefSpec[],
-  positions: ReadonlyMap<number, PlayerPosition>,
+  positions: ReadonlyMap<Id, PlayerPosition>,
   players: readonly PlayerRow[],
+  league: readonly LeaguePlayer[] = [],
 ): Set<string> {
   const out = new Set<string>();
   const add = (row: PlayerRow | undefined) => {
@@ -443,7 +473,7 @@ export function comparedLines(
   };
   add(main);
   for (const r of refs) {
-    if (r.kind === 'jugador') add(players.find((p) => p.playerId === r.playerId));
+    if (r.kind === 'jugador') add(findPlayer([...players, ...league], r.playerId));
     if (r.kind === 'linea' && r.line) out.add(r.line);
   }
   return out;
@@ -538,18 +568,22 @@ export function quartiles(values: readonly number[]): { min: number; q1: number;
   return { min: sorted[0] ?? 0, q1: at(0.25), q3: at(0.75), max: sorted.at(-1) ?? 0 };
 }
 
-export interface WindowMatch {
-  matchId: number;
+export interface WindowMatch<I extends Id = Id> {
+  matchId: I;
   date: string;
   kickoff: string;
   competitionCode: string;
 }
 
 /**
- * Partidos de Boca de cada período, con las mismas reglas que `core.player_master_mv`: los
+ * Partidos del club de cada período, con las mismas reglas que `core.player_master_mv`: los
  * últimos 5 o 10 por fecha y hora, y el último mes medido desde el último partido cargado.
  */
-export function periodMatchIds(matches: readonly WindowMatch[], period: Period, competition: string): Set<number> {
+export function periodMatchIds<I extends Id>(
+  matches: readonly WindowMatch<I>[],
+  period: Period,
+  competition: string,
+): Set<I> {
   const recent = matches.toSorted((a, b) => b.kickoff.localeCompare(a.kickoff));
   switch (period) {
     case 'temporada':

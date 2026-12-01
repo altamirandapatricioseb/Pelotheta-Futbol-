@@ -21,6 +21,7 @@ import { nextSort, type SortState } from '@/lib/stats/sort';
 import { StatReading } from '@/components/stats/stat-reading';
 import { useGrowOnlyHeight, useHoverPreview } from '@/components/stats/use-hover-preview';
 import { SEASON } from '@/lib/season';
+import type { Id } from '@/lib/team-cookie';
 
 const NAME_SORT = '__nombre';
 const POSITIONS = ['Todas', 'Arquero', 'Defensor', 'Mediocampista', 'Delantero'] as const;
@@ -55,7 +56,7 @@ interface PlayerMasterProps {
   catalog: StatDef[];
   sets: StatSet[];
   competitionName: string;
-  initialPlayerId: number | null;
+  initialPlayerId: Id | null;
   initialStat: string | null;
   initialSet: string | null;
 }
@@ -103,10 +104,10 @@ export function PlayerMasterView({
     columns.some((c) => c.id === initialStat) ? (initialStat ?? '') : (columns[0]?.id ?? ''),
   );
   const [sort, setSort] = useState<SortState | null>(null);
-  const [selectedId, setSelectedId] = useState<number | null>(
+  const [selectedId, setSelectedId] = useState<Id | null>(
     players.some((p) => p.playerId === initialPlayerId) ? initialPlayerId : (players[0]?.playerId ?? null),
   );
-  const [previewId, setPreviewId] = useState<number | null>(null);
+  const [previewId, setPreviewId] = useState<Id | null>(null);
   const tableRef = useRef<HTMLTableSectionElement>(null);
 
   // Si cambia el conjunto y la estadística actual no está, pasa a la primera columna.
@@ -185,8 +186,8 @@ export function PlayerMasterView({
   );
 
   const router = useRouter();
-  const openDetail = (statId: string, playerId: number) => {
-    router.push(`/estadistica/${statId}?entidad=jugador&id=${String(playerId)}`);
+  const openDetail = (statId: string, playerId: Id) => {
+    router.push(`/estadistica/${statId}?entidad=jugador&id=${encodeURIComponent(String(playerId))}`);
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
@@ -259,7 +260,7 @@ export function PlayerMasterView({
                   </p>
                   <h2 className="truncate text-2xl font-extrabold tracking-tight">{current.name}</h2>
                   <Link
-                    href={`/jugador/${String(current.playerId)}`}
+                    href={`/jugador/${encodeURIComponent(String(current.playerId))}`}
                     className="text-sm font-semibold text-link hover:underline focus-ring"
                   >
                     Ver detalle del jugador
@@ -490,12 +491,12 @@ export function PlayerMasterView({
             const nameCell = (e.target as HTMLElement).closest<HTMLElement>('th[scope="row"]');
             const owner = nameCell?.closest<HTMLElement>('tr[data-player]')?.dataset.player;
             if (owner) {
-              router.push(`/jugador/${owner}`);
+              router.push(`/jugador/${encodeURIComponent(owner)}`);
               return;
             }
             const cell = (e.target as HTMLElement).closest<HTMLElement>('td[data-stat]');
             const row = cell?.closest<HTMLElement>('tr[data-player]');
-            if (cell?.dataset.stat && row?.dataset.player) openDetail(cell.dataset.stat, Number(row.dataset.player));
+            if (cell?.dataset.stat && row?.dataset.player) openDetail(cell.dataset.stat, row.dataset.player);
           }}
         >
           <caption className="sr-only">

@@ -119,6 +119,15 @@ describe('referencias en la URL', () => {
     ]);
   });
 
+  it('ids de texto de otros clubes (fuente o perfil de la liga) y la media de la liga', () => {
+    expect(parseRefs('jugador-agustin rossi,liga')).toEqual([
+      { kind: 'jugador', playerId: 'agustin rossi' },
+      { kind: 'liga' },
+    ]);
+    expect(parseRefs('jugador-liga-23008')).toEqual([{ kind: 'jugador', playerId: 'liga-23008' }]);
+    expect(parseRefs('jugador-<script>')).toEqual([]);
+  });
+
   it('vuelve a escribir las referencias en el mismo formato', () => {
     expect(
       refsToParam([
@@ -155,6 +164,30 @@ describe('grupo de referencia', () => {
 
   it('un arquero elegido a mano contra un jugador de campo es decisión del usuario: se permite', () => {
     expect(referenceMembers({ kind: 'jugador', playerId: 4 }, p1, players, byId, 0)).toEqual([p4]);
+  });
+
+  it('la liga: los de su línea con perfil en la liga, sin su propio perfil; y cualquiera de la liga como otro', () => {
+    const fromLeague = (p: PlayerRow, team: string, own = false) => ({
+      ...p,
+      playerId: `liga-${String(p.playerId)}`,
+      team,
+      own,
+    });
+    const league = [
+      fromLeague(p1, 'Boca Juniors', true),
+      fromLeague(p2, 'River Plate'),
+      fromLeague(p3, 'River Plate'),
+      fromLeague(p5, 'Racing'),
+    ];
+    const ids = (spec: RefSpec, min = 0) =>
+      referenceMembers(spec, p1, players, byId, min, league).map((p) => p.playerId);
+    expect(ids({ kind: 'liga' })).toEqual(['liga-2', 'liga-5']);
+    expect(ids({ kind: 'liga' }, 450)).toEqual(['liga-2']);
+    expect(ids({ kind: 'jugador', playerId: 'liga-3' })).toEqual(['liga-3']);
+    expect(refProblem({ kind: 'liga' }, p1, byId, players)).toBe('no hay perfiles de la liga');
+    expect(referenceLabel({ kind: 'jugador', playerId: 'liga-3' }, undefined, players, league).long).toBe(
+      'Jugador 3 (River Plate)',
+    );
   });
 });
 

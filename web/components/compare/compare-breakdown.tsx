@@ -33,7 +33,9 @@ interface CompareBreakdownProps {
   main: PlayerRow;
   other: PlayerRow | null;
   medias: Media[];
-  data: { lastDate: string; series: Record<number, BreakdownPoint[]> } | null;
+  data: { lastDate: string; series: Record<string, BreakdownPoint[]> } | null;
+  /** Nombre del club elegido, para los textos. */
+  teamName: string;
   loading: boolean;
 }
 
@@ -48,7 +50,17 @@ const fullDate = (iso: string) => iso.split('-').reverse().join('/');
  * propio filtro (competición, localía, resultado), ventanas lado a lado, gráficos y los partidos
  * de los dos (cada columna dice de quién es).
  */
-export function CompareBreakdown({ stats, stat, onStat, main, other, medias, data, loading }: CompareBreakdownProps) {
+export function CompareBreakdown({
+  stats,
+  stat,
+  onStat,
+  main,
+  other,
+  medias,
+  data,
+  loading,
+  teamName,
+}: CompareBreakdownProps) {
   const [competition, setCompetition] = useState('');
   const [venue, setVenue] = useState<'' | 'local' | 'visitante'>('');
   const [result, setResult] = useState('');
@@ -57,7 +69,10 @@ export function CompareBreakdown({ stats, stat, onStat, main, other, medias, dat
   const nameA = main.shortName ?? main.name;
   const nameB = other ? (other.shortName ?? other.name) : '';
   const raw = useMemo(
-    () => ({ a: data?.series[main.playerId] ?? [], b: other ? (data?.series[other.playerId] ?? []) : [] }),
+    () => ({
+      a: data?.series[String(main.playerId)] ?? [],
+      b: other ? (data?.series[String(other.playerId)] ?? []) : [],
+    }),
     [data, main.playerId, other],
   );
   const competitions = useMemo(
@@ -293,8 +308,8 @@ export function CompareBreakdown({ stats, stat, onStat, main, other, medias, dat
                   label={`${stat.name} en cada partido: ${players.map((p) => p.name).join(' y ')}, con las medias elegidas`}
                 />
                 <p className="text-xs text-muted">
-                  Cada punto es un partido de Boca; si un jugador no jugó, su línea salta ese partido. Las líneas planas
-                  son las medias por partido.
+                  Cada punto es un partido de {teamName}; si un jugador no jugó, su línea salta ese partido. Las líneas
+                  planas son las medias por partido.
                 </p>
               </article>
               <article className="chart-card">
@@ -494,7 +509,10 @@ export function CompareBreakdown({ stats, stat, onStat, main, other, medias, dat
                   {merged.map((m) => (
                     <tr key={m.matchId}>
                       <th scope="row">
-                        <Link href={`/partido/${String(m.matchId)}`} className="focus-ring hover:underline">
+                        <Link
+                          href={`/partido/${encodeURIComponent(String(m.matchId))}`}
+                          className="focus-ring hover:underline"
+                        >
                           {fullDate(m.date)}
                         </Link>
                       </th>

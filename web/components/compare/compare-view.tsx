@@ -31,6 +31,7 @@ import {
   strengths,
   summarize,
   type AverageMode,
+  type LeaguePlayer,
   type Line,
   type Period,
   type PlayerPosition,
@@ -41,13 +42,14 @@ import {
 import type { CompetitionOption } from '@/lib/data/players';
 import { buildXlsx, type Cell } from '@/lib/export/xlsx';
 import { formatStat, type PlayerRow, type StatDef } from '@/lib/stats/catalog';
+import type { Id } from '@/lib/team-cookie';
 
 import { CompareBreakdown } from './compare-breakdown';
 import { CompareSection, diffText, pctText, type RefLabel } from './compare-section';
 import { PlayerPicker } from './player-picker';
 
 export interface CompareState {
-  mainId: number | null;
+  mainId: Id | null;
   refs: RefSpec[];
   /** 'resumen', el id de una categoría o 'desglose'. */
   view: string;
@@ -64,13 +66,18 @@ export interface CompareState {
 
 export interface BreakdownData {
   statId: string;
-  playerIds: number[];
+  playerIds: Id[];
   lastDate: string;
-  series: Record<number, BreakdownPoint[]>;
+  /** Serie de cada jugador, por `String(playerId)`. */
+  series: Record<string, BreakdownPoint[]>;
 }
 
 interface CompareViewProps {
+  /** Nombre del club elegido, para los textos. */
+  teamName: string;
   players: PlayerRow[];
+  /** Perfiles de la liga (todos los clubes): la media de su línea en la liga y otros jugadores para elegir. */
+  league?: LeaguePlayer[];
   catalog: StatDef[];
   positions: PlayerPosition[];
   competitions: CompetitionOption[];
@@ -82,7 +89,7 @@ interface CompareViewProps {
 const smallSample = (period: Period) => (period === 'temporada' ? 900 : 270);
 const SMALL_GROUP = 3;
 
-type Con = '' | 'jugador' | 'equipo' | 'posicion' | Line;
+type Con = '' | 'jugador' | 'equipo' | 'posicion' | 'liga' | Line;
 
 const name = (p: PlayerRow) => p.shortName ?? p.name;
 
@@ -111,7 +118,7 @@ function conOf(refs: readonly RefSpec[]): Con {
 }
 
 function mediaOf(con: Con): RefSpec | null {
-  if (con === 'equipo' || con === 'posicion') return { kind: con };
+  if (con === 'equipo' || con === 'posicion' || con === 'liga') return { kind: con };
   const line = LINES.find((l) => l.id === con);
   return line ? { kind: 'linea', line: line.id } : null;
 }
@@ -122,14 +129,21 @@ function mediaOf(con: Con): RefSpec | null {
  * se ven de a una categoría (como las tarjetas y conclusiones de Situaciones) y el desglose de
  * una estadística es una vista más. Todo el estado queda en la URL.
  */
-export function CompareView({ players, catalog, positions, competitions, initial, breakdown }: CompareViewProps) {
+export function CompareView({
+  teamName,
+  players,
+  league = [],
+  catalog,
+  positions,
+  competitions,
+  initial,
+  breakdown,
+}: CompareViewProps) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  const [mainId, setMainId] = useState<number | null>(initial.mainId);
+  const [mainId, setMainId] = useState<Id | null>(initial.mainId);
   const [con, setCon] = useState<Con>(conOf(initial.refs));
-  const [otherId, setOtherId] = useState<number | null>(
-    initial.refs.find((r) => r.kind === 'jugador')?.playerId ?? null,
-  );
+  const [otherId, setOtherId] = useState<Id | null>(initial.refs.find((r) => r.kind === 'jugador')?.playerId ?? null);
   const [extra, setExtra] = useState<RefSpec[]>(
     initial.refs.some((r) => r.kind === 'jugador') ? initial.refs.filter((r) => r.kind !== 'jugador') : [],
   );
@@ -165,8 +179,10 @@ export function CompareView({ players, catalog, positions, competitions, initial
   const positionsById = useMemo(() => new Map(positions.map((p) => [p.playerId, p])), [positions]);
   const main = players.find((p) => p.playerId === mainId) ?? null;
   const mine = main ? positionsById.get(main.playerId) : undefined;
-  const other = otherId !== null ? (players.find((p) => p.playerId === otherId) ?? null) : null;
-  const refsFor = (c: Con, o: number | null, e: RefSpec[]): RefSpec[] => {
+  // Los de otros clubes de la liga se eligen como «otro jugador»; los del club ya están en el plantel.
+  const rivals = useMemo(() => league.filter((p) => !p.own), [league]);
+  const other = otherId !== null ? ([...players, ...rivals].find((p) => p.playerId === otherId) ?? null) : null;
+  const refsFor = (c: Con, o: Id | null, e: RefSpec[]): RefSpec[] => {
     if (c === 'jugador') return [...(o !== null ? [{ kind: 'jugador' as const, playerId: o }] : []), ...e];
     const media = mediaOf(c);
     return media ? [media] : [];
@@ -227,21 +243,21 @@ export function CompareView({ players, catalog, positions, competitions, initial
     const pool = referencePool(players, main, positionsById, minMinutes);
     const dropped: string[] = [];
     const valid = refs.filter((r) => {
-      const problem = refProblem(r, main, positionsById, players);
-      if (problem) dropped.push(`${referenceLabel(r, own, players).long}: ${problem}`);
+      const problem = refProblem(r, main, positionsById, players, league);
+      if (problem) dropped.push(`${referenceLabel(r, own, players, league).long}: ${problem}`);
       return problem === null;
     });
-    const groups = valid.map((r) => referenceMembers(r, main, players, positionsById, minMinutes));
+    const groups = valid.map((r) => referenceMembers(r, main, players, positionsById, minMinutes, league));
     const labels: RefLabel[] = valid.map((r) => ({
-      ...referenceLabel(r, own, players),
+      ...referenceLabel(r, own, players, league),
       player: r.kind === 'jugador',
       slot: refSlot(r),
     }));
-    const lines = comparedLines(main, valid, positionsById, players);
+    const lines = comparedLines(main, valid, positionsById, players, league);
     const stats = comparableStats(catalog, lines, all);
     const rows = stats.map((s) => compareStat(s, main, groups, pool, per90, mode));
     return { pool, valid, dropped, groups, labels, lines, stats, rows };
-  }, [main, refs, positionsById, players, minMinutes, catalog, all, per90, mode]);
+  }, [main, refs, positionsById, players, league, minMinutes, catalog, all, per90, mode]);
 
   const periodLabel = PERIODS.find((p) => p.id === initial.period)?.label ?? 'Temporada';
   const competitionLabel =
@@ -273,7 +289,8 @@ export function CompareView({ players, catalog, positions, competitions, initial
     { value: 'equipo', label: 'Media del equipo (sin arqueros)' },
     ...LINES.map((l) => ({ value: l.id, label: `Media de ${l.plural.toLocaleLowerCase('es-AR')}` })),
     { value: 'posicion', label: mine?.role ? `Media de su posición (${mine.role})` : 'Media de su posición' },
-    { value: 'jugador', label: 'Otro jugador' },
+    ...(league.length ? [{ value: 'liga' as const, label: 'Media de su línea en la liga' }] : []),
+    { value: 'jugador', label: league.length ? 'Otro jugador (del plantel o de la liga)' : 'Otro jugador' },
   ];
 
   return (
@@ -340,7 +357,7 @@ export function CompareView({ players, catalog, positions, competitions, initial
               <span className="cmp-field__label">Otro jugador</span>
               <PlayerPicker
                 label="Otro jugador"
-                players={players}
+                players={rivals.length ? [...players, ...rivals] : players}
                 positions={positionsById}
                 value={otherId}
                 exclude={mainId !== null ? [mainId] : []}
@@ -362,8 +379,8 @@ export function CompareView({ players, catalog, positions, competitions, initial
         {con === 'jugador' ? (
           <fieldset className="cmp-medias">
             <legend>Sumar medias</legend>
-            {MEDIAS.map((m) => {
-              const label = referenceLabel(m, mine, players);
+            {MEDIAS.filter((m) => m.kind !== 'liga' || league.length).map((m) => {
+              const label = referenceLabel(m, mine, players, league);
               const checked = extra.some((r) => sameRef(r, m));
               const disabled = m.kind === 'posicion' && !mine?.role;
               return (
@@ -506,13 +523,16 @@ export function CompareView({ players, catalog, positions, competitions, initial
         <div className="under-construction cmp-empty">
           <p className="text-lg font-bold">Elegí un jugador para empezar.</p>
           <p className="text-muted">
-            Podés compararlo con la media del equipo, con la media de una línea (arqueros, defensores, mediocampistas o
-            delanteros), con la media de su posición o con otro jugador; con otro jugador también podés sumar medias.
-            Cada uno tiene su color: el jugador en verde, el otro jugador en violeta, el equipo en azul.
+            Podés compararlo con la media de {teamName}, con la media de una línea (arqueros, defensores, mediocampistas
+            o delanteros), con la media de su posición
+            {league.length ? ', con la media de su línea en la liga' : ''} o con otro jugador
+            {league.length ? ' del plantel o de la liga' : ''}; con otro jugador también podés sumar medias. Cada uno
+            tiene su color: el jugador en verde, el otro jugador en violeta, el equipo en azul.
           </p>
         </div>
       ) : (
         <CompareBody
+          teamName={teamName}
           main={main}
           mine={mine}
           other={other}
@@ -553,6 +573,7 @@ interface Model {
 }
 
 interface CompareBodyProps {
+  teamName: string;
   main: PlayerRow;
   mine: PlayerPosition | undefined;
   other: PlayerRow | null;
@@ -578,6 +599,7 @@ interface CompareBodyProps {
 }
 
 function CompareBody({
+  teamName,
   main,
   mine,
   other,
@@ -697,7 +719,7 @@ function CompareBody({
             <span className="chart-key chart-key--box" style={{ background: 'var(--series-1)' }} aria-hidden="true" />
             {main.name}
             <Link
-              href={`/jugador/${String(main.playerId)}`}
+              href={`/jugador/${encodeURIComponent(String(main.playerId))}`}
               className="text-sm font-semibold text-link hover:underline focus-ring"
             >
               Ver detalle
@@ -946,6 +968,7 @@ function CompareBody({
         </section>
       ) : activeView === 'desglose' ? (
         <CompareBreakdown
+          teamName={teamName}
           stats={stats}
           stat={breakdownStat}
           onStat={openBreakdown}

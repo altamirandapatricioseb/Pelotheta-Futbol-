@@ -6,7 +6,15 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 
 import { basisText, fillText } from '@/components/situations/board';
-import { comparableStats, isGoalkeeper, lineOf, referencePool, sectionOf, sectionsFor } from '@/lib/compare/compare';
+import {
+  comparableStats,
+  isGoalkeeper,
+  lineOf,
+  referenceMembers,
+  referencePool,
+  sectionOf,
+  sectionsFor,
+} from '@/lib/compare/compare';
 import { optionHref } from '@/components/models/alternative-detail';
 import type { AlternativeRow, ValueRow } from '@/lib/data/models';
 import type { PlayerDetail } from '@/lib/data/player';
@@ -33,21 +41,27 @@ const EUR = (v: number | null) =>
 
 export function PlayerDetailView({
   data,
+  teamName,
   market,
   alternatives = [],
 }: {
   data: PlayerDetail;
+  /** Nombre del club elegido, para los textos. */
+  teamName: string;
   market?: ValueRow;
   alternatives?: AlternativeRow[];
 }) {
   const router = useRouter();
-  const { player, squad, catalog, conclusions, matches } = data;
+  const { player, squad, catalog, conclusions, matches, league } = data;
+  const ref = encodeURIComponent(String(player.playerId));
   // Cálculos baratos (un plantel): sin memo, el compilador de React se encarga.
   const positions = new Map(data.positions.map((p) => [p.playerId, p]));
   const mine = positions.get(player.playerId);
   const line = lineOf(player, mine);
   const keeper = isGoalkeeper(player, mine);
   const pool = [player, ...referencePool(squad, player, positions, 450)];
+  // Referencia opcional: los de su línea en toda la liga (perfiles de 450 minutos o más), sin su propio perfil.
+  const peers = referenceMembers({ kind: 'liga' }, player, [], positions, 450, league);
   const stats = comparableStats(catalog, new Set(['arquero', 'defensor', 'mediocampista', 'delantero']), true).filter(
     (s) => keeper || sectionOf(s)?.id !== 'porteros',
   );
@@ -83,10 +97,10 @@ export function PlayerDetailView({
         <CaretRightIcon size={12} aria-hidden="true" />
         <span className="font-semibold text-fg">{player.name}</span>
         <span className="ml-auto flex flex-wrap gap-2">
-          <Link href={`/comparar?jugador=${String(player.playerId)}`} className="chip focus-ring">
+          <Link href={`/comparar?jugador=${ref}`} className="chip focus-ring">
             Comparar
           </Link>
-          <Link href={`/jugadores?jugador=${String(player.playerId)}`} className="chip focus-ring">
+          <Link href={`/jugadores?jugador=${ref}`} className="chip focus-ring">
             Ver en la tabla
           </Link>
         </span>
@@ -152,7 +166,7 @@ export function PlayerDetailView({
           ) : null}
           <div className="flex flex-wrap gap-2">
             {market ? (
-              <Link href={`/valor/${String(player.playerId)}`} className="chip focus-ring">
+              <Link href={`/valor/${encodeURIComponent(String(market.playerId))}`} className="chip focus-ring">
                 Cómo se arma su valor
               </Link>
             ) : null}
@@ -195,7 +209,11 @@ export function PlayerDetailView({
         </h2>
         <p className="text-sm text-muted">
           Temporada, todas las competiciones. Percentil y puesto entre los {keeper ? 'arqueros' : 'jugadores de campo'}{' '}
-          del plantel con 450 minutos o más ({pool.length - 1} más él). Tocá una estadística para ver su desglose.
+          del plantel de {teamName} con 450 minutos o más ({pool.length - 1} más él).
+          {peers.length
+            ? ` Percentil en la liga: contra los ${String(peers.length)} de su línea con perfil en la liga (450 minutos o más), cada 90 minutos.`
+            : ''}{' '}
+          Tocá una estadística para ver su desglose.
         </p>
         <div className="view-switch cmp-cats__switch" role="group" aria-label="Categoría">
           {sections.map(({ section, stats: list }) => (
@@ -228,6 +246,11 @@ export function PlayerDetailView({
                     Percentil
                   </th>
                   <th scope="col">Puesto</th>
+                  {peers.length ? (
+                    <th scope="col" title="Contra los de su línea en la liga (perfiles de temporada), cada 90 minutos">
+                      Percentil en la liga
+                    </th>
+                  ) : null}
                 </tr>
               </thead>
               <tbody>
@@ -238,11 +261,16 @@ export function PlayerDetailView({
                   const mineValue = playerValue(player, s, s.per90);
                   const rank =
                     num(mineValue) && values.length > 1 ? rankAndPercentile(values, mineValue, s.higherIsBetter) : null;
+                  const leagueValues = peers.map((p) => playerValue(p, s, s.per90)).filter(num);
+                  const leagueRank =
+                    num(mineValue) && leagueValues.length
+                      ? rankAndPercentile([...leagueValues, mineValue], mineValue, s.higherIsBetter)
+                      : null;
                   return (
                     <tr key={s.id} className={total === null ? 'cmp-row--empty' : undefined}>
                       <th scope="row">
                         <Link
-                          href={`/estadistica/${s.id}?entidad=jugador&id=${String(player.playerId)}`}
+                          href={`/estadistica/${s.id}?entidad=jugador&id=${ref}`}
                           className="focus-ring hover:underline"
                           title={s.description}
                         >
@@ -254,6 +282,7 @@ export function PlayerDetailView({
                       <td>{p90 === null ? '—' : formatStat(p90, s, true)}</td>
                       <td>{rank ? rank.percentile : '—'}</td>
                       <td>{rank ? `${String(rank.rank)}.º de ${String(values.length)}` : '—'}</td>
+                      {peers.length ? <td>{leagueRank ? leagueRank.percentile : '—'}</td> : null}
                     </tr>
                   );
                 })}
@@ -287,7 +316,10 @@ export function PlayerDetailView({
               {matches.map((m) => (
                 <tr key={m.matchId}>
                   <th scope="row">
-                    <Link href={`/partido/${String(m.matchId)}`} className="focus-ring hover:underline">
+                    <Link
+                      href={`/partido/${encodeURIComponent(String(m.matchId))}`}
+                      className="focus-ring hover:underline"
+                    >
                       {day(m.date)}
                     </Link>
                   </th>

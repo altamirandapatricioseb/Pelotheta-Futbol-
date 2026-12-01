@@ -20,8 +20,9 @@ from sources.http_client import FetchError, PoliteClient, RetryableFetchError
 # Ligas del sistema que publica Promiedos (la Liga Profesional sale de la corrida diaria por Supabase).
 # En orden de prioridad: el exportador las recorre así y, si se acaba el tiempo, quedan afuera las últimas.
 LEAGUES = {
-    # La Liga Profesional ya trae resultados y tablas desde Supabase: de acá solo sale
-    # `league_team_match` (las estadísticas de los 30 clubes, que la base guarda solo de Boca).
+    # La Liga Profesional ya trae resultados y tablas desde Supabase: de acá salen `league_team_match` y
+    # `league_player_line` (de los 30 clubes; la base los guarda solo de Boca) y los minutos de gol de sus
+    # resultados (export_parquet.merge_results).
     "arg-liga-profesional-argentina": ("/league/liga-profesional/hc", "hc"),
     "bra-serie-a": ("/league/brasileirao-serie-a/bbd", "bbd"),
     # Copas continentales (5k-5): los clubes salen de las tablas de grupos.

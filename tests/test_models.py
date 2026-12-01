@@ -498,4 +498,38 @@ def test_predictor_backtests_every_league_game_and_export_tags_them() -> None:
         for g in _league()
     ]
     tagged = league_prediction_rows([*results, {**results[0], "source": "strikerapi"}])
-    assert len(tagged) == len(rows) and {r["competition_uid"] for r in tagged} == {"uru-primera"}
+    preds = tagged["league_prediction"]
+    assert len(preds) == len(rows) and {r["competition_uid"] for r in preds} == {"uru-primera"}
+
+
+def test_every_league_publishes_its_strengths_and_model_but_the_liga_profesional() -> None:
+    from pipeline import export_parquet as ex
+
+    results = [
+        {"source": "promiedos", "match_date": g.date, "home_team": g.home, "away_team": g.away,
+         "home_goals": g.home_goals, "away_goals": g.away_goals, "competition_uid": "uru-primera",
+         "country_code": "URU"}
+        for g in _league()
+    ]  # fmt: skip
+    out = ex.league_prediction_rows(results)
+    (run,) = out["model_run"]
+    assert run["model"] == "predictor_partido" and run["status"] == "ok" and run["trained_at"]
+    assert (run["params"]["league_country"], run["params"]["league_name"]) == ("Uruguay", "Primera División")
+    assert run["metrics"]["league_value_median"] is None and "team_name" not in run["params"]  # es de la liga
+    strengths = out["team_strength"]
+    # Los seis clubes de la liga, sin el rival genérico de la Primera Nacional (es de la Copa Argentina).
+    assert len(strengths) == 6 and {(s["country"], s["league"]) for s in strengths} == {
+        ("Uruguay", "Primera División")
+    }
+    assert all(
+        s["squad_value_eur"] is None and not s["estimated"] for s in strengths
+    )  # sin valores: null, no 1 €
+    for row in (run, strengths[0]):
+        year = ex.year_of(row, {})
+        assert ex.partition(ex.BY_VIEW["model_run"], year, row) == "pais=URU/liga=uru-primera/temporada=2026"
+    lpf = ex.league_prediction_rows(
+        [{**r, "competition_uid": ex.FOCUS_LEAGUE, "country_code": "ARG"} for r in results]
+    )
+    assert (
+        lpf["league_prediction"] and not lpf["team_strength"] and not lpf["model_run"]
+    )  # los de Boca (Supabase)

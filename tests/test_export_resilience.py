@@ -170,7 +170,7 @@ def quiet_run(monkeypatch) -> dict[str, Any]:
         "league_situation_rows": list,
         "league_promiedos_rows": dict,
         "league_wikipedia_rows": dict,
-        "league_prediction_rows": lambda results: [],
+        "league_prediction_rows": lambda results: {},
         "league_projection_rows": lambda raw: [],
         "league_value_rows": lambda clubs: [],
     }
@@ -241,7 +241,7 @@ def test_a_broken_league_is_skipped_not_the_phase(monkeypatch) -> None:
 def test_a_singular_backtest_skips_only_its_league(monkeypatch) -> None:
     from pipeline import match_predictor as mp
 
-    def run(games: list[Any], *_: Any) -> dict[str, Any]:
+    def run(games: list[Any], *_: Any, **__: Any) -> dict[str, Any]:
         if games[0].home == "Roto":
             raise ValueError("matriz singular")
         return {"league_predictions": [{"match_date": games[0].date}]}
@@ -254,7 +254,8 @@ def test_a_singular_backtest_skips_only_its_league(monkeypatch) -> None:
         for uid, home in (("chi-primera", "Roto"), ("uru-primera", "Sano"))
         for i in range(mp.MIN_TRAIN)
     ]  # fmt: skip
-    assert {r["competition_uid"] for r in ex.league_prediction_rows(results)} == {"uru-primera"}
+    out = ex.league_prediction_rows(results)["league_prediction"]
+    assert {r["competition_uid"] for r in out} == {"uru-primera"}
     assert ex.LEAGUE_ERRORS == ["chi-primera"]
 
 

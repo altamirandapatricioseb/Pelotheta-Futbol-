@@ -179,6 +179,68 @@ def test_export_only_tables_never_go_to_supabase() -> None:
     assert fetch("league_result") == [{"from": "supabase"}, {"id": 3}]
 
 
+def test_liga_profesional_takes_goal_minutes_and_missing_games_from_promiedos_once_per_game() -> None:
+    asked: list[str] = []
+    supabase_rows = [
+        {"source": "promiedos", "ext_id": "a", "match_date": "2026-03-01", "home_team": "Sarmiento Junín",
+         "away_team": "River Plate", "home_goals": 1, "away_goals": 2},
+        {"source": "promiedos", "ext_id": "b", "match_date": "2026-03-08", "home_team": "River Plate",
+         "away_team": "Talleres de Córdoba", "home_goals": 0, "away_goals": 0},
+    ]  # fmt: skip
+
+    def supabase(view: str) -> list[dict[str, Any]]:
+        asked.append(view)
+        return supabase_rows if view == "league_result" else []
+
+    tag = {"source": "promiedos", "competition_uid": ex.FOCUS_LEAGUE, "country_code": "ARG"}
+    crawl = [
+        {**tag, "ext_id": "a", "match_date": "2026-03-01",
+         "home_team": "Sarmiento", "away_team": "River Plate",
+         "home_goals": 1, "away_goals": 2, "home_goal_minutes": [10], "away_goal_minutes": [30, 80]},
+        {**tag, "ext_id": "b", "match_date": "2026-03-08",
+         "home_team": "River Plate", "away_team": "Talleres",
+         "home_goals": 1, "away_goals": 0, "home_goal_minutes": [5], "away_goal_minutes": []},
+        {**tag, "ext_id": "x", "match_date": "2026-03-08",
+         "home_team": "River Plate", "away_team": "Talleres",
+         "home_goals": 0, "away_goals": 0, "home_goal_minutes": [], "away_goal_minutes": []},
+        {**tag, "ext_id": "c", "match_date": "2026-03-15",
+         "home_team": "Talleres", "away_team": "Sarmiento",
+         "home_goals": 2, "away_goals": 1, "home_goal_minutes": [3, 9], "away_goal_minutes": [44]},
+    ]  # fmt: skip
+    uru = {"source": "promiedos", "ext_id": "u", "competition_uid": "uru-primera", "home_team": "Peñarol"}
+    line = {**tag, "team_name": "Talleres", "opponent": "Sarmiento", "player_name": "Uno"}
+    fetch = ex.supabase_fetch(supabase, {}, {"league_result": [*crawl, uru], "league_player_line": [line]})
+    rows = fetch("league_result")
+    assert rows[0]["home_goal_minutes"] == [10] and rows[0]["home_team"] == "Sarmiento Junín"
+    assert "home_goal_minutes" not in rows[1]  # otro marcador en Promiedos: no se pegan minutos ajenos
+    # El que falta en Supabase se suma con sus nombres; el mismo partido con otro id, no: uno por partido.
+    assert [(r["ext_id"], r["home_team"], r.get("away_team")) for r in rows[2:]] == [
+        ("c", "Talleres de Córdoba", "Sarmiento Junín"),
+        ("u", "Peñarol", None),
+    ]
+    (player,) = fetch("league_player_line")
+    assert (player["team_name"], player["opponent"]) == ("Talleres de Córdoba", "Sarmiento Junín")
+    fetch("league_result")
+    assert asked == ["league_result"]  # una sola consulta a Supabase por corrida
+
+
+def test_a_game_supabase_has_from_another_source_is_not_added_again() -> None:
+    game = {"match_date": "2026-03-15", "home_team": "Talleres", "away_team": "Sarmiento"}
+    base = [{**game, "source": "otra", "ext_id": "999"}]
+    assert ex.merge_results(base, [{**game, "source": "promiedos", "ext_id": "c"}]) == base
+
+
+def test_the_liga_profesional_takes_from_promiedos_only_what_supabase_lacks(monkeypatch) -> None:
+    from pipeline import league_promiedos as lpr
+
+    views = ("league_standing", "league_leader", "league_result", "league_player_line", "league_team_match")
+    monkeypatch.setattr(lpr, "collect", lambda *_, **__: {v: [{"team_name": "A"}] for v in views})
+    monkeypatch.setattr(ex, "LEAGUE_ERRORS", [])
+    out = ex.league_promiedos_rows()
+    focus = {v for v, rows in out.items() if any(r["competition_uid"] == ex.FOCUS_LEAGUE for r in rows)}
+    assert focus == set(ex.FOCUS_NAMES)
+
+
 def test_export_only_matches_the_supabase_views() -> None:
     sql = "\n".join(p.read_text("utf-8") for p in Path("supabase/migrations").glob("*.sql"))
     views = set(re.findall(r"create (?:or replace )?view api\.(\w+)", sql))
@@ -186,6 +248,18 @@ def test_export_only_matches_the_supabase_views() -> None:
     assert declared - ex.EXPORT_ONLY_VIEWS <= views  # todo lo que se pide a Supabase existe
     assert not ex.EXPORT_ONLY_VIEWS & views
     assert declared >= ex.EXPORT_ONLY_VIEWS
+
+
+def test_promiedos_names_only_take_promiedos_names_of_the_last_season() -> None:
+    base = [
+        {"source": "promiedos", "season": 2026, "home_team": "Sarmiento Junín", "away_team": "Boca"},
+        {"source": "promiedos", "season": 2025, "home_team": "Talleres Viejo", "away_team": "Boca"},
+        {"source": "strikerapi", "season": 2026, "home_team": "Talleres (Córdoba)", "away_team": "Boca"},
+    ]
+    rows = [{"team_name": "Sarmiento", "opponent": "Talleres"}, {"team_name": "Boca", "opponent": "Talleres"}]
+    out = ex.with_names_of(rows, ("team_name", "opponent"), base)[:1]
+    # «Talleres» no tiene par en Promiedos 2026: queda igual, sin la grafía de StrikerAPI ni la vieja.
+    assert out == [{"team_name": "Sarmiento Junín", "opponent": "Talleres"}]
 
 
 def test_past_its_minute_a_source_starts_no_new_league(monkeypatch) -> None:
@@ -212,7 +286,7 @@ def test_past_its_minute_a_source_starts_no_new_league(monkeypatch) -> None:
          "home_goals": 1, "away_goals": 0, "competition_uid": "uru-primera"}
         for d in range(1, 29)
     ]  # fmt: skip
-    assert ex.league_prediction_rows(games) == []  # pasado el de los modelos, tampoco backtest
+    assert not any(ex.league_prediction_rows(games).values())  # pasado el de los modelos, tampoco backtest
 
 
 def test_every_phase_ends_before_the_workflow_timeout() -> None:

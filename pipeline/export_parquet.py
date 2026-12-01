@@ -450,13 +450,76 @@ def supabase_fetch(
     league_rows: dict[str, list[dict[str, Any]]],
     other_leagues: dict[str, list[dict[str, Any]]],
 ) -> Fetch:
-    """Filas de cada tabla: las vistas de Supabase o lo armado acá, más lo de las otras ligas."""
+    """Filas de cada tabla: las vistas de Supabase o lo armado acá, más lo de las otras ligas. Lo que sale
+    de Promiedos de la Liga Profesional va con los nombres de sus clubes en Supabase."""
+    cached: list[list[dict[str, Any]]] = []
+
+    # Una sola consulta de resultados: la piden el backtest, el Parquet y los nombres.
+    def results() -> list[dict[str, Any]]:
+        if not cached:
+            cached.append(supabase("league_result"))
+        return cached[0]
 
     def fetch(view: str) -> list[dict[str, Any]]:
         own = view in league_rows or view in EXPORT_ONLY_VIEWS
-        return (league_rows.get(view, []) if own else supabase(view)) + other_leagues.get(view, [])
+        rows = league_rows.get(view, []) if own else results() if view == "league_result" else supabase(view)
+        extra = other_leagues.get(view, [])
+        focus = [r for r in extra if r.get("competition_uid") == FOCUS_LEAGUE]
+        if not focus or view not in FOCUS_NAMES:
+            return rows + extra
+        rest = [r for r in extra if r.get("competition_uid") != FOCUS_LEAGUE]
+        focus = with_names_of(focus, FOCUS_NAMES[view], results())
+        return (merge_results(rows, focus) if view == "league_result" else rows + focus) + rest
 
     return fetch
+
+
+# De la Liga Profesional, Supabase trae resultados, tablas, líderes y próximos de la corrida diaria. Promiedos
+# suma lo que la base no guarda de los 30 clubes: estadísticas de equipo, jugadores por partido y minutos
+# de gol.
+FOCUS_NAMES = {
+    "league_result": ("home_team", "away_team"),
+    "league_team_match": ("team_name", "opponent"),
+    "league_player_line": ("team_name", "opponent"),
+}
+GOAL_MINUTES = ("home_goal_minutes", "away_goal_minutes")
+
+
+def with_names_of(
+    rows: list[dict[str, Any]], cols: tuple[str, str], base: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Filas de Promiedos con el nombre de cada club en los resultados de Supabase («Sarmiento» →
+    «Sarmiento Junín», «Estudiantes» → «Estudiantes RC»): un club, un nombre en todas las tablas."""
+    # Solo los nombres de Promiedos de la última temporada: las grafías de StrikerAPI («Talleres (Córdoba)»)
+    # nunca cruzan exacto y atraerían por una palabra a clubes que no tienen par.
+    own = [r for r in base if r.get("source") == "promiedos"]
+    last = max((r.get("season") or 0 for r in own), default=0)
+    recent = [r for r in own if (r.get("season") or 0) == last]
+    targets = {r[c] for r in recent for c in ("home_team", "away_team") if r.get(c)}
+    alias = match_club_names({r[c] for r in rows for c in cols if r.get(c)}, targets)
+    return [{**r, **{c: alias.get(r[c], r[c]) for c in cols if r.get(c)}} for r in rows]
+
+
+def merge_results(base: list[dict[str, Any]], crawl: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Resultados de Supabase con los minutos de gol de Promiedos (mismo partido y mismo marcador), más los
+    partidos que la base todavía no tiene. Una fila de Promiedos por partido: se cruzan por id y por fecha
+    y clubes (con los nombres ya unificados)."""
+
+    def game(r: dict[str, Any]) -> tuple[str, Any, Any]:
+        return str(r.get("match_date"))[:10], r.get("home_team"), r.get("away_team")
+
+    by_id = {r["ext_id"]: r for r in crawl if r.get("ext_id")}
+    ids = {r.get("ext_id") for r in base if r.get("source") == "promiedos"}
+    games = {game(r) for r in base}  # de cualquier fuente: el partido ya está aunque lo traiga otra
+    out = []
+    for r in base:
+        hit = by_id.get(r.get("ext_id")) if r.get("source") == "promiedos" else None
+        score = (r.get("home_goals"), r.get("away_goals"))
+        if hit and (hit.get("home_goals"), hit.get("away_goals")) == score:
+            out.append({**r, **{c: hit.get(c) for c in GOAL_MINUTES if r.get(c) is None}})
+        else:
+            out.append(r)
+    return out + [r for r in crawl if r.get("ext_id") not in ids and game(r) not in games]
 
 
 # Tope de consultas nuevas a Bzzoiro por exportación: la cuota es de 7 500 por día y la corrida diaria
@@ -596,7 +659,7 @@ def league_promiedos_rows(season_year: int = SEASON_YEAR) -> dict[str, list[dict
                 )
             tag = {"country_code": uid[:3].upper(), "competition_uid": uid}
             for view, rows in tables.items():
-                if uid == FOCUS_LEAGUE and view != "league_team_match":
+                if uid == FOCUS_LEAGUE and view not in FOCUS_NAMES:
                     continue  # el resto de la Liga Profesional ya sale de Supabase
                 if uid in lpr.CUPS and view in lpr.CUP_SKIP:
                     continue
@@ -760,15 +823,32 @@ def _league_projection(pdat: Any, rows: list[dict[str, Any]], uid: str, country:
     return out
 
 
-def league_prediction_rows(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Backtest del predictor en cada liga (5k-6): cada partido pronosticado solo con los anteriores,
-    con el mismo modelo que la web. Sin columna `source`: es cálculo propio y se publica."""
+# Cómo llama el predictor al país y a la liga de sus clubes (los selectores de la web); las demás ligas:
+# «Primera División».
+COUNTRY_NAMES = {
+    "ARG": "Argentina", "BRA": "Brasil", "URU": "Uruguay", "CHI": "Chile", "COL": "Colombia",
+    "PAR": "Paraguay", "ECU": "Ecuador", "PER": "Perú", "BOL": "Bolivia", "VEN": "Venezuela",
+}  # fmt: skip
+LEAGUE_LABELS = {
+    "arg-liga-profesional-argentina": "Liga Profesional",
+    "arg-primera-nacional": "Primera Nacional", "arg-primera-b": "Primera B",
+    "arg-federal-a": "Torneo Federal A",
+    "bra-serie-a": "Série A", "col-primera-a": "Primera A", "ecu-serie-a": "Serie A", "per-liga-1": "Liga 1",
+    "ven-primera": "Liga FUTVE",
+}  # fmt: skip
+MODEL_VIEWS = ("league_prediction", "team_strength", "model_run")
+
+
+def league_prediction_rows(results: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Predictor de cada liga (5k-6) con el mismo modelo que la web: el backtest (cada partido pronosticado
+    solo con los anteriores), la fuerza de cada club y el run con sus β. Sin columna `source`: es cálculo
+    propio y se publica. De la Liga Profesional, solo el backtest (fuerza y run son los de Boca)."""
     from pipeline import match_predictor as mp
     from pipeline import metrics as m
 
     by_league: dict[tuple[str, str], list[m.Game]] = defaultdict(list)
     for r in results:
-        if r.get("source") not in ("promiedos", "wikipedia") or r.get("home_goals") is None:
+        if r.get("source") not in ("promiedos", "wikipedia", "comunidadfutve") or r.get("home_goals") is None:
             continue
         uid = r.get("competition_uid") or FOCUS_LEAGUE
         if "-copa-" in uid or r.get("away_goals") is None:
@@ -781,19 +861,31 @@ def league_prediction_rows(results: list[dict[str, Any]]) -> list[dict[str, Any]
             int(r["away_goals"]),
         )
         by_league[(uid, r.get("country_code") or COUNTRY)].append(game)
-    out: list[dict[str, Any]] = []
+    out: dict[str, list[dict[str, Any]]] = {v: [] for v in MODEL_VIEWS}
     for (uid, country), games in by_league.items():
         if len(games) < mp.MIN_TRAIN or out_of_time("modelos", uid):
             continue
         try:
-            run = mp.run(games, games[0].home, "liga")
+            run = mp.run(
+                games,
+                games[0].home,
+                "liga",
+                league_country=COUNTRY_NAMES.get(country, country),
+                league_name=LEAGUE_LABELS.get(uid, "Primera División"),
+            )
         except Exception:  # por ejemplo, matriz singular con pocos partidos útiles
             league_broke(uid)
             continue
-        out += [
-            {**row, "competition_uid": uid, "country_code": country}
-            for row in run.get("league_predictions", [])
-        ]
+        tag: dict[str, Any] = {"competition_uid": uid, "country_code": country}
+        out["league_prediction"] += [{**row, **tag} for row in run.get("league_predictions", [])]
+        if uid == FOCUS_LEAGUE or run.get("run", {}).get("status") != "ok":
+            continue
+        tag["season_year"] = int(max(g.date for g in games)[:4])
+        out["team_strength"] += [{**row, **tag} for row in run.get("strengths", [])]
+        trained = datetime.now(UTC).isoformat(timespec="seconds")
+        # `team_name` sería un club cualquiera (el primero de la lista): el run es de toda la liga.
+        params = {k: v for k, v in run["run"]["params"].items() if k != "team_name"}
+        out["model_run"].append({**run["run"], "params": params, "trained_at": trained, **tag})
     return out
 
 
@@ -912,9 +1004,11 @@ def main(argv: list[str] | None = None) -> int:
     with httpx.Client(timeout=TIMEOUT) as client:
         fetch = supabase_fetch(lambda view: fetch_view(url, key, client, view), league_rows, other_leagues)
         clubs = sorted({r["team_name"] for r in fetch("league_standing") if r.get("team_name")})
-        league_rows["league_prediction"] = timed(
-            "backtest", lambda: league_prediction_rows(fetch("league_result")), failed, []
-        )
+        models = timed("backtest", lambda: league_prediction_rows(fetch("league_result")), failed, {})
+        league_rows["league_prediction"] = models.get("league_prediction", [])
+        # Fuerza y run de las demás ligas se suman a los de la Liga Profesional (Supabase, el modelo de Boca).
+        for view in ("team_strength", "model_run"):
+            other_leagues.setdefault(view, []).extend(models.get(view, []))
         league_rows["league_player_projection"] = timed(
             "proyecciones", lambda: league_projection_rows(league_rows["league_player_match"]), failed, []
         )

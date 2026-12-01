@@ -587,13 +587,16 @@ def run(
     values: dict[str, float] | None = None,
     cups: Sequence[dict[str, Any]] = (),
     zone: Sequence[dict[str, Any]] = (),
+    league_country: str = LEAGUE_COUNTRY,
+    league_name: str = LEAGUE_NAME,
 ) -> dict[str, Any]:
     """Run del predictor: el modelo (β), cada club con sus variables, el backtest y las pruebas.
 
     La web calcula cualquier cruce con esos β: un club, o la media de una liga, de un país o de
     toda la zona. `values`: valor del plantel por clave de club (`norm`). `cups`: rivales de copas
     de la temporada {name, competition, value_eur | None, country}. `zone`: clubes de otras ligas
-    del dataset abierto {name, value_eur, country, league}. Sin valor, se estima y se marca.
+    del dataset abierto {name, value_eur, country, league}. Sin valor, se estima y se marca; en una liga
+    sin ningún valor conocido queda en null. `league_country` y `league_name`: los de los clubes de `games`.
     """
     # El backtest usa un partido solo con MIN_TRAIN anteriores: los de la última fecha son los que más tienen.
     last = max((g.date for g in games), default="")
@@ -651,9 +654,10 @@ def run(
             "defense_away": s.defense_away if s else 1.0,
             "goals_for": s.goals_for if s else 0,
             "goals_against": s.goals_against if s else 0,
-            "squad_value_eur": round(value),
+            # Sin ningún valor en la liga no hay de dónde estimar: null, no el 1 del modelo (ln 1/1 = 0).
+            "squad_value_eur": round(value) if league_values or not estimated else None,
             "competition": competition,
-            "estimated": estimated,
+            "estimated": estimated and bool(league_values),
             "country": country,
             "league": league,
             "elo": elo.get(k, league_elo) if competition == "liga" else league_elo,
@@ -661,7 +665,7 @@ def run(
         }
 
     strengths = [
-        club(s.team, k, "liga", LEAGUE_COUNTRY, LEAGUE_NAME, vals[k], k not in known)
+        club(s.team, k, "liga", league_country, league_name, vals[k], k not in known)
         for k, s in model.teams.items()
         if k in current
     ]
@@ -669,7 +673,9 @@ def run(
     by_zone = {norm(z["name"]): z for z in zone}
     lowest = league_values[0] if league_values else median
     extra = {"name": LOWER_DIVISION, "competition": "copa_argentina", "value_eur": None, "country": None}
-    for c in [*cups, extra]:
+    # El rival genérico de la Copa Argentina es solo del predictor de la Liga Profesional (el de Boca).
+    lpf = (league_country, league_name) == (LEAGUE_COUNTRY, LEAGUE_NAME)
+    for c in [*cups, extra] if lpf else cups:
         k = norm(c["name"])
         if k in seen:
             continue
@@ -763,7 +769,7 @@ def run(
                     {"id": n, "label": VARIABLES[n][0] if n in VARIABLES else "Intercepto", **c}
                     for n, c in zip(["intercepto", *names], inference, strict=True)
                 ],
-                "league_value_median": median,
+                "league_value_median": median if league_values else None,
             },
             "params": {
                 "max_goals": MAX_GOALS,
@@ -777,8 +783,8 @@ def run(
                 "variables": [{"id": k, "label": v[0], "help": v[1]} for k, v in VARIABLES.items()],
                 "competitions": COMPETITIONS,
                 "lower_division_share": LOWER_DIVISION_SHARE,
-                "league_country": LEAGUE_COUNTRY,
-                "league_name": LEAGUE_NAME,
+                "league_country": league_country,
+                "league_name": league_name,
             },
             "message": None if key in model.teams else f"{team} no aparece en los resultados de la liga.",
         },

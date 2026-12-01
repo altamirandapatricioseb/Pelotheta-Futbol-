@@ -1,12 +1,13 @@
 // Reglas del catálogo de estadísticas en la web (secciones 5, 9.1 y 9.5).
 //
-// Los jugadores llegan ya calculados desde la vista materializada `api.player_master`: acá solo
-// se elige el valor y se pasa a 90 minutos. El equipo llega por partido (`api.team_match_master`)
-// y se agrupa en el navegador por rival, mes, competición o acumulado con las mismas reglas que
-// usa SQL para los jugadores: suma, promedio y compuestos con «suma sobre suma» solo en los
-// partidos que tienen los dos datos.
+// Los jugadores de Boca llegan ya calculados desde la vista materializada `api.player_master`: acá
+// solo se elige el valor y se pasa a 90 minutos. El equipo (y los jugadores de los demás clubes,
+// desde el archivo abierto) llega por partido y se agrupa con las mismas reglas que usa SQL para
+// los jugadores: suma, promedio y compuestos con «suma sobre suma» solo en los partidos que tienen
+// los dos datos.
 
 import { NOT_AVAILABLE } from '@/lib/format';
+import type { Id } from '@/lib/team-cookie';
 
 export type StatLevel = 'A' | 'B' | 'C';
 export type StatRule =
@@ -50,7 +51,8 @@ export interface StatSet {
 }
 
 export interface PlayerRow {
-  playerId: number;
+  /** Número en Boca; id de la fuente (Bzzoiro, ScoutingStats o la clave de Promiedos) en el resto. */
+  playerId: Id;
   name: string;
   shortName: string | null;
   position: string | null;
@@ -65,9 +67,9 @@ export interface PlayerRow {
   stats: Record<string, number>;
 }
 
-export interface TeamMatchRow<Id extends number | string = number> {
+export interface TeamMatchRow<I extends Id = Id> {
   /** Id de Boca en Supabase (número) o el de la fuente en los partidos de liga de otro club (texto). */
-  matchId: Id;
+  matchId: I;
   date: string;
   competitionCode: string;
   competitionName: string;
@@ -113,7 +115,12 @@ export function playerValue(row: PlayerRow, stat: StatDef, per90: boolean): Stat
   return row.minutes > 0 ? (raw * 90) / row.minutes : null;
 }
 
-function present(rows: readonly TeamMatchRow<number | string>[], key: string): number[] {
+/** Lo mínimo para agregar: los valores por partido de un equipo o de un jugador. */
+interface StatsRow {
+  stats: Record<string, number>;
+}
+
+function present(rows: readonly StatsRow[], key: string): number[] {
   return rows.flatMap((r) => {
     const v = r.stats[key];
     return v === undefined ? [] : [v];
@@ -131,21 +138,33 @@ interface AggregateOptions {
 
 /** Valor de una estadística del equipo para un grupo de partidos. null = n/d. */
 export function aggregateTeam(
-  rows: readonly TeamMatchRow<number | string>[],
+  rows: readonly TeamMatchRow[],
   stat: StatDef,
   byId: ReadonlyMap<string, StatDef>,
   options: AggregateOptions = {},
 ): StatValue {
+  if (stat.rule !== 'perfil') return aggregateRows(rows, stat, byId, options);
+  // Árbitro y estadio son datos de un partido: en un grupo de partidos no tienen un valor.
+  const only = rows.length === 1 ? rows[0] : undefined;
+  if (!only) return null;
+  return stat.arg1 === 'arbitro' ? only.referee : stat.arg1 === 'estadio' ? only.venue : null;
+}
+
+/**
+ * Valor de una estadística para un grupo de filas por partido (de un equipo o de un jugador), con
+ * las reglas de `sql/player_master.sql`. El perfil no sale de los partidos: acá es n/d.
+ */
+export function aggregateRows(
+  rows: readonly StatsRow[],
+  stat: StatDef,
+  byId: ReadonlyMap<string, StatDef>,
+  options: AggregateOptions = {},
+): number | null {
   const perMatch = options.perMatch === true && stat.per90;
   switch (stat.rule) {
     case 'nd':
+    case 'perfil':
       return null;
-    case 'perfil': {
-      // Árbitro y estadio son datos de un partido: en un grupo de partidos no tienen un valor.
-      const only = rows.length === 1 ? rows[0] : undefined;
-      if (!only) return null;
-      return stat.arg1 === 'arbitro' ? only.referee : stat.arg1 === 'estadio' ? only.venue : null;
-    }
     case 'metrica':
     case 'especial': {
       if (stat.arg2 === 'ventana') {

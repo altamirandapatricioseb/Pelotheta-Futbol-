@@ -1,6 +1,8 @@
 import 'server-only';
 
 import type { DataResult } from '@/lib/data/players';
+import { getSelectedTeam, type SelectedTeam } from '@/lib/selected-team';
+import { forTeam } from '@/lib/situations/board';
 import { createApiClient } from '@/lib/supabase/server';
 import type { StatDef, StatLevel, StatRule, StatSet } from '@/lib/stats/catalog';
 
@@ -21,9 +23,17 @@ function fail(cause: unknown): { ok: false; code: 'PEL-DB-001'; detail: string }
   return { ok: false, code: 'PEL-DB-001', detail: cause instanceof Error ? cause.message : String(cause) };
 }
 
+// El catálogo está escrito para Boca («goles de Boca mientras el jugador estaba en cancha»): con otro club
+// elegido, los textos dicen su nombre.
+async function teamText(chosen?: SelectedTeam): Promise<(text: string) => string> {
+  const team = chosen ?? (await getSelectedTeam());
+  return (text) => (team.isBoca ? text : forTeam(text, team.name));
+}
+
 /** Catálogo de estadísticas de una entidad (jugador o equipo), indexado por id. */
-export async function getCatalog(entity: 'player' | 'team'): Promise<DataResult<StatDef[]>> {
+export async function getCatalog(entity: 'player' | 'team', team?: SelectedTeam): Promise<DataResult<StatDef[]>> {
   try {
+    const say = await teamText(team);
     // Columnas explícitas: piden la versión con `lines` sin esperar la caché.
     const { data, error } = await createApiClient()
       .from('stat_catalog')
@@ -39,12 +49,12 @@ export async function getCatalog(entity: 'player' | 'team'): Promise<DataResult<
             {
               id: r.stat_id,
               entity,
-              name: r.name_es ?? r.stat_id,
-              short: r.short_name ?? r.stat_id,
-              description: r.description_es ?? '',
-              reading: r.reading_es ?? '',
-              group: r.stat_group ?? '',
-              category: r.category ?? '',
+              name: say(r.name_es ?? r.stat_id),
+              short: say(r.short_name ?? r.stat_id),
+              description: say(r.description_es ?? ''),
+              reading: say(r.reading_es ?? ''),
+              group: say(r.stat_group ?? ''),
+              category: say(r.category ?? ''),
               unit: r.unit ?? '',
               source: r.source ?? '',
               level: r.level as StatLevel,
@@ -72,6 +82,7 @@ export async function getCatalog(entity: 'player' | 'team'): Promise<DataResult<
 /** Conjuntos de columnas (el desplegable de categoría) en su orden. */
 export async function getStatSets(entity: 'player' | 'team'): Promise<DataResult<StatSet[]>> {
   try {
+    const say = await teamText();
     const { data, error } = await createApiClient()
       .from('stat_set')
       .select('set_id, name_es, description_es, stat_ids, sort_order')
@@ -82,7 +93,15 @@ export async function getStatSets(entity: 'player' | 'team'): Promise<DataResult
       ok: true,
       data: data.flatMap((r) =>
         r.set_id && r.name_es && r.stat_ids
-          ? [{ id: r.set_id, entity, name: r.name_es, description: r.description_es ?? '', statIds: r.stat_ids }]
+          ? [
+              {
+                id: r.set_id,
+                entity,
+                name: say(r.name_es),
+                description: say(r.description_es ?? ''),
+                statIds: r.stat_ids,
+              },
+            ]
           : [],
       ),
     };

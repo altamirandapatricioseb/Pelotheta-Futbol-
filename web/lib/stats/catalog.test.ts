@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   extremeOf,
+  aggregateRows,
   aggregateTeam,
   formatStat,
   playerValue,
@@ -165,6 +166,13 @@ describe('aggregateTeam', () => {
     const arbitro = stat({ id: 'eq_arbitro', entity: 'team', rule: 'perfil', arg1: 'arbitro' });
     expect(aggregateTeam(rows.slice(0, 1), arbitro, byId)).toBe('Árbitro');
     expect(aggregateTeam(rows, arbitro, byId)).toBeNull();
+  });
+
+  it('aggregateRows aplica las mismas reglas a filas de un jugador; el perfil no sale de los partidos', () => {
+    const lines = rows.map((r) => ({ stats: r.stats }));
+    expect(aggregateRows(lines, get('eq_goles_favor'), byId)).toBe(3);
+    expect(aggregateRows(lines, stat({ id: 'p', rule: 'promedio', arg1: 'xg' }), byId)).toBe(1);
+    expect(aggregateRows(lines.slice(0, 1), stat({ id: 'a', rule: 'perfil', arg1: 'arbitro' }), byId)).toBeNull();
   });
 });
 

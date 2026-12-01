@@ -6,7 +6,6 @@
 
 import { useState, type ReactNode } from 'react';
 
-import { CURRENT_TEAM } from '@/config/teams';
 import type { LandingData } from '@/lib/data/landing';
 import { bins, countMatrix, cumulative, pearson, rolling, spearman } from '@/lib/charts/transform';
 import { playerValue, rankAndPercentile, type PlayerRow, type StatDef, type TeamMatchRow } from '@/lib/stats/catalog';
@@ -56,14 +55,30 @@ const result = (m: TeamMatchRow) => (m.goalsFor > m.goalsAgainst ? 'G' : m.goals
 const points = (m: TeamMatchRow) => ({ G: 3, E: 1, P: 0 })[result(m)];
 const day = (m: TeamMatchRow) => m.date.slice(8, 10) + '/' + m.date.slice(5, 7);
 const matchLabel = (m: TeamMatchRow) => `${day(m)} ${m.home ? 'vs' : 'en'} ${m.opponent}`;
-const sum = (v: (number | null)[]) => v.reduce<number>((a, b) => a + (b ?? 0), 0);
+// null si ningún valor existe: un total en cero sería un dato inventado (y el gráfico contaría como «con datos»).
+const sum = (v: (number | null)[]) => {
+  const n = v.filter((x): x is number => x !== null);
+  return n.length ? n.reduce((a, b) => a + b, 0) : null;
+};
 const avg = (v: (number | null)[]) => {
   const n = v.filter((x): x is number => x !== null);
   return n.length ? n.reduce((a, b) => a + b, 0) / n.length : null;
 };
+const allNull = (v: readonly (number | null)[]) => v.every((x) => x === null);
+const NO_MATCHES = { empty: 'No hay partidos en el filtro elegido.' };
+const NO_PLAYERS = { empty: 'No hay jugadores con este dato.' };
+// Ligas: en Boca el código empieza con «liga»; en el archivo abierto es la competición sin «-copa-» ni CONMEBOL.
+const isLeague = (code: string) =>
+  code.startsWith('liga') || (code.includes('-') && !code.includes('-copa-') && !code.startsWith('csa-'));
 const covered = (ms: TeamMatchRow[], key: string) => {
   const n = ms.filter((m) => s(m, key) !== null).length;
   return n < ms.length ? `dato en ${String(n)} de ${String(ms.length)} partidos` : undefined;
+};
+// Partidos con una clave; sin ninguno, una marca para que el vacío diga «sin este dato» y no «sin partidos».
+const NO_KEY: TeamMatchRow[] = [];
+const withKey = (ms: TeamMatchRow[], key: string) => {
+  const out = ms.filter((m) => s(m, key) !== null);
+  return out.length ? out : NO_KEY;
 };
 const competitions = (ms: TeamMatchRow[]) => [
   ...new Map(ms.map((m) => [m.competitionCode, m.competitionName])).entries(),
@@ -129,8 +144,9 @@ function byCompetition(
   stacked = false,
 ): ChartOutput {
   const comps = competitions(ms);
-  if (!comps.length) return { empty: 'No hay partidos en el filtro elegido.' };
+  if (!comps.length) return ms === NO_KEY ? { empty: 'Sin este dato en el filtro elegido.' } : NO_MATCHES;
   const groups = comps.map(([code]) => ms.filter((m) => m.competitionCode === code));
+  if (series.every((x) => allNull(groups.map(x.value)))) return { empty: 'Sin este dato en el filtro elegido.' };
   return {
     node: (
       <BarChart
@@ -193,6 +209,15 @@ const statOptions = (catalog: StatDef[]) =>
   catalog
     .filter((c) => c.available && ['suma', 'cociente', 'promedio', 'diferencia', 'adicion', 'metrica'].includes(c.rule))
     .map((c) => ({ value: c.id, label: c.name }));
+/** Estadística inicial de un selector: la preferida si algún jugador la tiene, si no la primera con dato;
+ * null si ninguna tiene dato (el gráfico va vacío). */
+const firstStat = (catalog: StatDef[], ps: PlayerRow[], preferred: string[]) => {
+  const has = (id: string) => ps.some((p) => pv(p, catalog, id) !== null);
+  return preferred.find(has) ?? statOptions(catalog).find((o) => has(o.value))?.value ?? null;
+};
+/** Jugador inicial de un selector por partido: el primero con `key` en algún partido; null si nadie. */
+const firstWith = (data: LandingData, ps: PlayerRow[], key: string) =>
+  ps.find((p) => Object.values(data.playerMatches[String(p.playerId)] ?? {}).some((v) => v[key] !== undefined)) ?? null;
 
 export const CHARTS: Record<string, ChartRender> = {
   // --- Modelos (categoría M): valor de mercado y predictor -----------------------------------
@@ -220,7 +245,7 @@ export const CHARTS: Record<string, ChartRender> = {
   g109: ({ data }) => {
     const rows = data.models.backtest;
     if (rows.length === 0) return { empty: 'Todavía no hay partidos evaluados por el predictor.' };
-    const team = CURRENT_TEAM.name;
+    const team = data.models.teamName;
     const win = (p: (typeof rows)[number]) => (p.home === team ? p.pHome : p.pAway);
     const res = (p: (typeof rows)[number]) => {
       const own = p.home === team ? p.actualHome : p.actualAway;
@@ -256,7 +281,7 @@ export const CHARTS: Record<string, ChartRender> = {
         <BarChart
           labels={rows.map((s) => s.team)}
           horizontal
-          highlight={rows.findIndex((s) => s.team === CURRENT_TEAM.name)}
+          highlight={rows.findIndex((s) => s.team === data.models.teamName)}
           series={[
             { id: 'valor', label: 'Valor del plantel (M €)', slot: 1, values: rows.map((s) => (s.value ?? 0) / 1e6) },
           ]}
@@ -312,6 +337,7 @@ export const CHARTS: Record<string, ChartRender> = {
     };
   },
   g04: ({ matches }) => {
+    if (!matches.length) return NO_MATCHES;
     const sides = [
       { label: 'Local', rows: matches.filter((m) => m.home) },
       { label: 'Visitante', rows: matches.filter((m) => !m.home) },
@@ -336,23 +362,27 @@ export const CHARTS: Record<string, ChartRender> = {
       },
     };
   },
-  g05: ({ matches }) => ({
-    node: (
-      <>
-        <Strip
-          items={matches.map((m) => ({
-            label: result(m),
-            slot: RESULT_SLOT[result(m)] ?? null,
-            title: `${matchLabel(m)}: ${String(m.goalsFor)}-${String(m.goalsAgainst)}`,
-          }))}
-          label="Resultados en orden"
-        />
-        <Legend items={['G', 'E', 'P'].map((r) => ({ label: RESULT_NAME[r] ?? r, slot: RESULT_SLOT[r] ?? 1 }))} />
-      </>
-    ),
-    table: { head: ['Partido', 'Resultado'], rows: matches.map((m) => [matchLabel(m), result(m)]) },
-  }),
+  g05: ({ matches }) =>
+    matches.length
+      ? {
+          node: (
+            <>
+              <Strip
+                items={matches.map((m) => ({
+                  label: result(m),
+                  slot: RESULT_SLOT[result(m)] ?? null,
+                  title: `${matchLabel(m)}: ${String(m.goalsFor)}-${String(m.goalsAgainst)}`,
+                }))}
+                label="Resultados en orden"
+              />
+              <Legend items={['G', 'E', 'P'].map((r) => ({ label: RESULT_NAME[r] ?? r, slot: RESULT_SLOT[r] ?? 1 }))} />
+            </>
+          ),
+          table: { head: ['Partido', 'Resultado'], rows: matches.map((m) => [matchLabel(m), result(m)]) },
+        }
+      : NO_MATCHES,
   g06: ({ matches, team }) => {
+    if (!matches.length) return NO_MATCHES;
     const maxGf = Math.max(0, ...matches.map((m) => m.goalsFor));
     const maxGa = Math.max(0, ...matches.map((m) => m.goalsAgainst));
     const rows = Array.from({ length: maxGf + 1 }, (_, i) => String(i));
@@ -404,7 +434,10 @@ export const CHARTS: Record<string, ChartRender> = {
     const labels = ['0-15', '16-30', '31-45+', '46-60', '61-75', '76-90+'];
     const gf = bands.map((b) => sum(matches.map((m) => s(m, `goals_for_${b}`))));
     const ga = bands.map((b) => sum(matches.map((m) => s(m, `goals_against_${b}`))));
+    // Todo en cero = solo partidos sin goles con tramos (ligas que publican el minuto de pocos partidos).
+    if (!(sum([...gf, ...ga]) ?? 0)) return { empty: 'Sin goles por tramo de minutos en el filtro elegido.' };
     return {
+      coverage: covered(matches, 'goals_for_00_15'),
       node: (
         <BarChart
           labels={labels}
@@ -415,27 +448,30 @@ export const CHARTS: Record<string, ChartRender> = {
           label="Goles por tramo de minutos"
         />
       ),
-      table: { head: ['Tramo', 'A favor', 'En contra'], rows: labels.map((l, i) => [l, gf[i] ?? 0, ga[i] ?? 0]) },
+      table: { head: ['Tramo', 'A favor', 'En contra'], rows: labels.map((l, i) => [l, gf[i] ?? null, ga[i] ?? null]) },
     };
   },
-  g10: ({ matches }) => ({
-    node: (
-      <BarChart
-        stacked
-        labels={matches.map(day)}
-        series={[
-          { id: 'gf', label: 'A favor', slot: 1, values: matches.map((m) => m.goalsFor) },
-          { id: 'ga', label: 'En contra', slot: 3, values: matches.map((m) => -m.goalsAgainst) },
-        ]}
-        format={(v) => String(Math.abs(v))}
-        label="Goles a favor (arriba) y en contra (abajo) por partido"
-      />
-    ),
-    table: {
-      head: ['Partido', 'A favor', 'En contra'],
-      rows: matches.map((m) => [matchLabel(m), m.goalsFor, m.goalsAgainst]),
-    },
-  }),
+  g10: ({ matches }) =>
+    matches.length
+      ? {
+          node: (
+            <BarChart
+              stacked
+              labels={matches.map(day)}
+              series={[
+                { id: 'gf', label: 'A favor', slot: 1, values: matches.map((m) => m.goalsFor) },
+                { id: 'ga', label: 'En contra', slot: 3, values: matches.map((m) => -m.goalsAgainst) },
+              ]}
+              format={(v) => String(Math.abs(v))}
+              label="Goles a favor (arriba) y en contra (abajo) por partido"
+            />
+          ),
+          table: {
+            head: ['Partido', 'A favor', 'En contra'],
+            rows: matches.map((m) => [matchLabel(m), m.goalsFor, m.goalsAgainst]),
+          },
+        }
+      : NO_MATCHES,
   g11: ({ matches }) => goalTypes(matches, ''),
   g12: ({ matches }) => goalTypes(matches, '_against'),
   g13: ({ matches }) =>
@@ -511,8 +547,14 @@ export const CHARTS: Record<string, ChartRender> = {
   },
   g19: ({ data, matches, team }) => {
     const ids = new Set(matches.map((m) => m.matchId));
-    const shots = data.shots.filter((x) => x.boca && ids.has(x.matchId));
-    if (!shots.length) return { empty: 'Solo hay tiros con coordenadas en los partidos de liga (StrikerAPI).' };
+    const shots = data.shots.filter((x) => x.own && ids.has(x.matchId));
+    if (!shots.length) {
+      return {
+        empty: data.isBoca
+          ? 'Solo hay tiros con coordenadas en los partidos de liga (StrikerAPI).'
+          : 'Las fuentes abiertas no traen tiros con coordenadas de este club.',
+      };
+    }
     return {
       node: (
         <ShotMap
@@ -660,7 +702,7 @@ export const CHARTS: Record<string, ChartRender> = {
     ),
   g36: ({ matches }) =>
     byCompetition(
-      matches.filter((m) => s(m, 'goals_corner') !== null),
+      withKey(matches, 'goals_corner'),
       [
         { label: 'Córner', slot: 1, value: (g) => sum(g.map((m) => s(m, 'goals_corner'))) },
         { label: 'Tiro libre', slot: 2, value: (g) => sum(g.map((m) => s(m, 'goals_free_kick'))) },
@@ -671,6 +713,7 @@ export const CHARTS: Record<string, ChartRender> = {
     ),
   g37: ({ matches }) => {
     const ms = matches.filter((m) => s(m, 'penalties_attempted') !== null);
+    if (!ms.length) return { empty: 'Sin penales cargados en el filtro elegido.' };
     const rows = [
       ['A favor', sum(ms.map((m) => s(m, 'penalties_attempted'))), sum(ms.map((m) => s(m, 'penalties_scored')))],
       [
@@ -704,110 +747,131 @@ export const CHARTS: Record<string, ChartRender> = {
     ),
 
   // --- G. Jugadores --------------------------------------------------------------------------
-  g39: ({ data, regulars }) => ({
-    node: <ScatterConfig players={regulars} catalog={data.playerCatalog} />,
-    table: {
-      head: ['Jugador', 'xG cada 90', 'Goles cada 90'],
-      rows: regulars.map((p) => [
-        p.name,
-        pv(p, data.playerCatalog, 'xg', true),
-        pv(p, data.playerCatalog, 'goles', true),
-      ]),
-    },
-  }),
-  g40: ({ data, regulars }) => ({
-    node: (
-      <Selectable
-        label="Estadística"
-        options={statOptions(data.playerCatalog)}
-        initial="goles_asistencias"
-        render={(id) =>
-          outputNode(
-            rankingChart(
-              regulars.map((p) => ({ label: p.name, value: pv(p, data.playerCatalog, id) })),
-              statById(data.playerCatalog, id)?.name ?? id,
-            ),
-          )
-        }
-      />
-    ),
-    table: {
-      head: ['Jugador', 'G+A'],
-      rows: regulars.map((p) => [p.name, pv(p, data.playerCatalog, 'goles_asistencias')]),
-    },
-  }),
-  g41: ({ data, regulars }) => ({
-    node: (
-      <Selectable
-        label="Estadística"
-        options={statOptions(data.playerCatalog)}
-        initial="calificacion"
-        render={(id) => {
-          const values = regulars.map((p) => pv(p, data.playerCatalog, id)).filter((v): v is number => v !== null);
-          const b = bins(values, 6);
-          return b.length ? (
-            <BarChart
-              labels={b.map((x) => `${x.from.toFixed(1)}-${x.to.toFixed(1)}`)}
-              series={[{ id: 'n', label: 'Jugadores', slot: 2, values: b.map((x) => x.count) }]}
-              label="Distribución en el plantel"
-            />
-          ) : (
-            <p className="text-sm text-muted">Sin datos.</p>
-          );
-        }}
-      />
-    ),
-    table: {
-      head: ['Jugador', 'Calificación'],
-      rows: regulars.map((p) => [p.name, pv(p, data.playerCatalog, 'calificacion')]),
-    },
-  }),
-  g42: ({ data, matches, regulars }) => ({
-    node: (
-      <Selectable
-        label="Jugador"
-        options={playerOptions(regulars)}
-        initial={String(regulars[0]?.playerId ?? '')}
-        render={(id) => playerSeries(data, matches, Number(id), 'goals', 'Goles', true)}
-      />
-    ),
-    table: { head: ['Jugador', 'Goles'], rows: regulars.map((p) => [p.name, pv(p, data.playerCatalog, 'goles')]) },
-  }),
-  g43: ({ data, matches, regulars }) => ({
-    node: (
-      <Selectable
-        label="Jugador"
-        options={playerOptions(regulars)}
-        initial={String(regulars[0]?.playerId ?? '')}
-        render={(id) => {
-          const byMatch = data.playerMatches[Number(id)] ?? {};
-          const ms = matches.filter((m) => byMatch[m.matchId]);
-          return (
-            <BarChart
-              stacked
-              labels={ms.map(day)}
-              series={[
-                {
-                  id: 't',
-                  label: 'Como titular',
-                  slot: 1,
-                  values: ms.map((m) => (byMatch[m.matchId]?.starts ? (byMatch[m.matchId]?.minutes ?? 0) : null)),
-                },
-                {
-                  id: 's',
-                  label: 'Desde el banco',
-                  slot: 5,
-                  values: ms.map((m) => (!byMatch[m.matchId]?.starts ? (byMatch[m.matchId]?.minutes ?? 0) : null)),
-                },
-              ]}
-              label="Minutos por partido"
-            />
-          );
-        }}
-      />
-    ),
-    table: { head: ['Jugador', 'Minutos'], rows: regulars.map((p) => [p.name, p.minutes]) },
-  }),
+  g39: ({ data, regulars }) => {
+    const x = firstStat(data.playerCatalog, regulars, ['xg']);
+    const y = firstStat(data.playerCatalog, regulars, ['goles']);
+    if (x === null || y === null) return NO_PLAYERS;
+    return {
+      node: <ScatterConfig players={regulars} catalog={data.playerCatalog} initialX={x} initialY={y} />,
+      table: {
+        head: ['Jugador', 'xG cada 90', 'Goles cada 90'],
+        rows: regulars.map((p) => [
+          p.name,
+          pv(p, data.playerCatalog, 'xg', true),
+          pv(p, data.playerCatalog, 'goles', true),
+        ]),
+      },
+    };
+  },
+  g40: ({ data, regulars }) => {
+    const initial = firstStat(data.playerCatalog, regulars, ['goles_asistencias']);
+    if (initial === null) return NO_PLAYERS;
+    return {
+      node: (
+        <Selectable
+          label="Estadística"
+          options={statOptions(data.playerCatalog)}
+          initial={initial}
+          render={(id) =>
+            outputNode(
+              rankingChart(
+                regulars.map((p) => ({ label: p.name, value: pv(p, data.playerCatalog, id) })),
+                statById(data.playerCatalog, id)?.name ?? id,
+              ),
+            )
+          }
+        />
+      ),
+      table: {
+        head: ['Jugador', 'G+A'],
+        rows: regulars.map((p) => [p.name, pv(p, data.playerCatalog, 'goles_asistencias')]),
+      },
+    };
+  },
+  g41: ({ data, regulars }) => {
+    const initial = firstStat(data.playerCatalog, regulars, ['calificacion']);
+    if (initial === null) return NO_PLAYERS;
+    return {
+      node: (
+        <Selectable
+          label="Estadística"
+          options={statOptions(data.playerCatalog)}
+          initial={initial}
+          render={(id) => {
+            const values = regulars.map((p) => pv(p, data.playerCatalog, id)).filter((v): v is number => v !== null);
+            const b = bins(values, 6);
+            return b.length ? (
+              <BarChart
+                labels={b.map((x) => `${x.from.toFixed(1)}-${x.to.toFixed(1)}`)}
+                series={[{ id: 'n', label: 'Jugadores', slot: 2, values: b.map((x) => x.count) }]}
+                label="Distribución en el plantel"
+              />
+            ) : (
+              <p className="text-sm text-muted">Sin datos.</p>
+            );
+          }}
+        />
+      ),
+      table: {
+        head: ['Jugador', 'Calificación'],
+        rows: regulars.map((p) => [p.name, pv(p, data.playerCatalog, 'calificacion')]),
+      },
+    };
+  },
+  g42: ({ data, matches, regulars }) => {
+    const first = firstWith(data, regulars, 'goals');
+    if (!first) return { empty: 'No hay goles por partido de los jugadores.' };
+    return {
+      node: (
+        <Selectable
+          label="Jugador"
+          options={playerOptions(regulars)}
+          initial={String(first.playerId)}
+          render={(id) => playerSeries(data, matches, id, 'goals', 'Goles', true)}
+        />
+      ),
+      table: { head: ['Jugador', 'Goles'], rows: regulars.map((p) => [p.name, pv(p, data.playerCatalog, 'goles')]) },
+    };
+  },
+  g43: ({ data, matches, regulars }) => {
+    const first = firstWith(data, regulars, 'minutes');
+    if (!first) return { empty: 'No hay minutos por partido de los jugadores.' };
+    return {
+      node: (
+        <Selectable
+          label="Jugador"
+          options={playerOptions(regulars)}
+          initial={String(first.playerId)}
+          render={(id) => {
+            const byMatch = data.playerMatches[id] ?? {};
+            const ms = matches.filter((m) => byMatch[m.matchId]);
+            return (
+              <BarChart
+                stacked
+                labels={ms.map(day)}
+                series={[
+                  {
+                    id: 't',
+                    label: 'Como titular',
+                    slot: 1,
+                    values: ms.map((m) => (byMatch[m.matchId]?.starts ? (byMatch[m.matchId]?.minutes ?? 0) : null)),
+                  },
+                  {
+                    id: 's',
+                    label: 'Desde el banco',
+                    slot: 5,
+                    values: ms.map((m) => (!byMatch[m.matchId]?.starts ? (byMatch[m.matchId]?.minutes ?? 0) : null)),
+                  },
+                ]}
+                label="Minutos por partido"
+              />
+            );
+          }}
+        />
+      ),
+      table: { head: ['Jugador', 'Minutos'], rows: regulars.map((p) => [p.name, p.minutes]) },
+    };
+  },
   g44: ({ data, regulars }) => {
     const ids = [
       'goles',
@@ -829,6 +893,7 @@ export const CHARTS: Record<string, ChartRender> = {
         return typeof v === 'number' ? rankAndPercentile(all, v, st.higherIsBetter).percentile : null;
       }),
     );
+    if (allNull(values.flat())) return NO_PLAYERS;
     return {
       node: (
         <Heatmap
@@ -850,6 +915,7 @@ export const CHARTS: Record<string, ChartRender> = {
       .filter((x) => x.g + x.a > 0)
       .sort((x, y) => y.g + y.a - (x.g + x.a))
       .slice(0, 14);
+    if (!list.length) return NO_PLAYERS;
     return {
       node: (
         <BarChart
@@ -872,30 +938,35 @@ export const CHARTS: Record<string, ChartRender> = {
     );
     return perMatchLineFromValues(matches, ratings, 'Calificación media del equipo');
   },
-  g47: ({ data, regulars }) => ({
-    node: (
-      <ScatterChart
-        diagonal
-        points={regulars.flatMap((p) => {
-          const x = pv(p, data.playerCatalog, 'xg');
-          const y = pv(p, data.playerCatalog, 'goles');
-          return x === null || y === null ? [] : [{ x, y, label: p.name, slot: 1 }];
-        })}
-        xLabel="xG"
-        yLabel="Goles"
-        label="Goles frente a xG por jugador; arriba de la diagonal convierte más de lo esperado"
-      />
-    ),
-    table: {
-      head: ['Jugador', 'xG', 'Goles'],
-      rows: regulars.map((p) => [p.name, pv(p, data.playerCatalog, 'xg'), pv(p, data.playerCatalog, 'goles')]),
-    },
-  }),
+  g47: ({ data, regulars }) => {
+    const pts = regulars.flatMap((p): ScatterPoint[] => {
+      const x = pv(p, data.playerCatalog, 'xg');
+      const y = pv(p, data.playerCatalog, 'goles');
+      return x === null || y === null ? [] : [{ x, y, label: p.name, slot: 1 }];
+    });
+    if (pts.length < 3) return { empty: 'Pocos jugadores con xG y goles.' };
+    return {
+      node: (
+        <ScatterChart
+          diagonal
+          points={pts}
+          xLabel="xG"
+          yLabel="Goles"
+          label="Goles frente a xG por jugador; arriba de la diagonal convierte más de lo esperado"
+        />
+      ),
+      table: {
+        head: ['Jugador', 'xG', 'Goles'],
+        rows: regulars.map((p) => [p.name, pv(p, data.playerCatalog, 'xg'), pv(p, data.playerCatalog, 'goles')]),
+      },
+    };
+  },
   g48: ({ data }) => {
     const ages = [...new Set(data.players.map((p) => p.age).filter((a): a is number => a !== null))].sort(
       (a, b) => a - b,
     );
     const minutes = ages.map((a) => sum(data.players.filter((p) => p.age === a).map((p) => p.minutes)));
+    if (!ages.length) return { empty: 'No hay edades de los jugadores.' };
     return {
       node: (
         <BarChart
@@ -905,7 +976,7 @@ export const CHARTS: Record<string, ChartRender> = {
           label="Minutos jugados por edad"
         />
       ),
-      table: { head: ['Edad', 'Minutos'], rows: ages.map((a, i) => [a, minutes[i] ?? 0]) },
+      table: { head: ['Edad', 'Minutos'], rows: ages.map((a, i) => [a, minutes[i] ?? null]) },
     };
   },
 
@@ -913,6 +984,7 @@ export const CHARTS: Record<string, ChartRender> = {
   g49: ({ data, regulars }) => {
     const list = regulars.slice(0, 12);
     const ids = ['carga_7d', 'carga_14d', 'carga_28d'];
+    if (allNull(list.flatMap((p) => ids.map((id) => pv(p, data.playerCatalog, id))))) return NO_PLAYERS;
     return {
       node: (
         <BarChart
@@ -943,6 +1015,7 @@ export const CHARTS: Record<string, ChartRender> = {
     ),
   g51: ({ matches }) => {
     const ms = matches.filter((m) => s(m, 'eq_rotacion') !== null);
+    if (!ms.length) return { empty: 'Sin titulares por partido en el filtro elegido.' };
     return {
       node: (
         <BarChart
@@ -956,16 +1029,13 @@ export const CHARTS: Record<string, ChartRender> = {
   },
   g52: ({ data }) => {
     const positions = ['Arquero', 'Defensor', 'Mediocampista', 'Delantero'];
-    const starters = positions.map((pos) =>
-      sum(data.players.filter((p) => p.position === pos).map((p) => pv(p, data.playerCatalog, 'minutos') ?? 0)),
-    );
-    const subs = positions.map((pos) =>
-      sum(
-        data.players
-          .filter((p) => p.position === pos)
-          .map((p) => pv(p, data.playerCatalog, 'minutos_como_suplente') ?? 0),
-      ),
-    );
+    const total = (pos: string, id: string) =>
+      sum(data.players.filter((p) => p.position === pos).map((p) => pv(p, data.playerCatalog, id)));
+    const subsKnown = positions.map((pos) => total(pos, 'minutos_como_suplente'));
+    // Sin minutos desde el banco no se puede partir el total: todo quedaría como titular.
+    if (allNull(subsKnown)) return { empty: 'No hay minutos como titular y suplente de los jugadores.' };
+    const starters = positions.map((pos) => total(pos, 'minutos') ?? 0);
+    const subs = subsKnown.map((v) => v ?? 0);
     return {
       node: (
         <BarChart
@@ -1002,8 +1072,8 @@ export const CHARTS: Record<string, ChartRender> = {
     ];
     const rows = ids.flatMap((id) => {
       const st = statById(data.teamCatalog, id);
-      const cmp = st ? leagueComparison(id, st.higherIsBetter, data.clubs) : null;
-      return st && cmp?.bocaPercentile !== null && cmp ? [{ label: st.name, value: cmp.bocaPercentile }] : [];
+      const cmp = st ? leagueComparison(id, st.higherIsBetter, data.clubs, team) : null;
+      return st && cmp && cmp.teamPercentile !== null ? [{ label: st.name, value: cmp.teamPercentile }] : [];
     });
     if (!rows.length) return { empty: 'Sin promedios de la liga.' };
     return {
@@ -1012,7 +1082,7 @@ export const CHARTS: Record<string, ChartRender> = {
           horizontal
           labels={rows.map((r) => r.label)}
           series={[{ id: 'p', label: 'Percentil', slot: 1, values: rows.map((r) => r.value) }]}
-          label={`Percentil de ${team} entre los 30 clubes (100 = el mejor)`}
+          label={`Percentil de ${team} entre los ${String(data.clubs.length)} clubes de la liga (100 = el mejor)`}
         />
       ),
       table: { head: ['Estadística', `Percentil de ${team}`], rows: rows.map((r) => [r.label, r.value]) },
@@ -1021,6 +1091,7 @@ export const CHARTS: Record<string, ChartRender> = {
   g54: ({ matches, team }) => perMatchLine(matches, [{ key: 'eq_elo', label: `Elo de ${team}`, slot: 1 }]),
   g55: ({ matches }) => {
     const ms = matches.filter((m) => s(m, 'eq_elo_rival') !== null);
+    if (!ms.length) return { empty: 'Sin Elo de los rivales en el filtro elegido.' };
     return {
       node: (
         <BarChart
@@ -1054,7 +1125,7 @@ export const CHARTS: Record<string, ChartRender> = {
           ]}
           xLabel="Goles a favor por partido"
           yLabel="Goles en contra por partido"
-          label="Ataque frente a defensa de los 30 clubes (abajo a la derecha es mejor)"
+          label={`Ataque frente a defensa de los ${String(pts.length)} clubes de la liga (abajo a la derecha es mejor)`}
         />
       ),
       table: { head: ['Club', 'Goles a favor', 'Goles en contra'], rows: pts.map((p) => [p.label, p.x, p.y]) },
@@ -1062,7 +1133,7 @@ export const CHARTS: Record<string, ChartRender> = {
   },
   g57: ({ data }) =>
     rankingChart(
-      data.leaders.map((l) => ({ label: `${l.name} (${l.team})`, value: l.value })),
+      data.leaders.map((l) => ({ label: l.team ? `${l.name} (${l.team})` : l.name, value: l.value })),
       'Goles en la liga',
       15,
     ),
@@ -1097,6 +1168,7 @@ export const CHARTS: Record<string, ChartRender> = {
       .filter((x) => x.y + x.r > 0)
       .sort((a, b) => b.y + 3 * b.r - (a.y + 3 * a.r))
       .slice(0, 14);
+    if (!list.length) return { empty: 'No hay tarjetas de los jugadores.' };
     return {
       node: (
         <BarChart
@@ -1117,6 +1189,9 @@ export const CHARTS: Record<string, ChartRender> = {
   // --- K. Métricas propias -------------------------------------------------------------------
   g62: ({ data, regulars }) => {
     const list = regulars.slice(0, 14);
+    if (allNull(list.flatMap((p) => [pv(p, data.playerCatalog, 'ewa'), pv(p, data.playerCatalog, 'ela')]))) {
+      return { empty: 'Sin EWA ni ELA calculados.' };
+    }
     return {
       node: (
         <BarChart
@@ -1150,21 +1225,29 @@ export const CHARTS: Record<string, ChartRender> = {
       },
     };
   },
-  g63: ({ matches }) => ({
-    node: (
-      <BarChart
-        labels={matches.map(day)}
-        series={[
-          { id: 'dg', label: 'Diferencia de gol', slot: 1, values: matches.map((m) => m.goalsFor - m.goalsAgainst) },
-        ]}
-        label="Diferencia de gol por partido"
-      />
-    ),
-    table: {
-      head: ['Partido', 'Diferencia de gol'],
-      rows: matches.map((m) => [matchLabel(m), m.goalsFor - m.goalsAgainst]),
-    },
-  }),
+  g63: ({ matches }) =>
+    matches.length
+      ? {
+          node: (
+            <BarChart
+              labels={matches.map(day)}
+              series={[
+                {
+                  id: 'dg',
+                  label: 'Diferencia de gol',
+                  slot: 1,
+                  values: matches.map((m) => m.goalsFor - m.goalsAgainst),
+                },
+              ]}
+              label="Diferencia de gol por partido"
+            />
+          ),
+          table: {
+            head: ['Partido', 'Diferencia de gol'],
+            rows: matches.map((m) => [matchLabel(m), m.goalsFor - m.goalsAgainst]),
+          },
+        }
+      : NO_MATCHES,
   g64: ({ data, regulars }) => {
     const ids = ['goles', 'xg', 'remates', 'pases_clave', 'xa', 'regates_exitosos', 'intercepciones', 'calificacion'];
     const stats = ids.flatMap((id) => statById(data.playerCatalog, id) ?? []);
@@ -1181,6 +1264,10 @@ export const CHARTS: Record<string, ChartRender> = {
         );
       }),
     );
+    // La diagonal (una estadística consigo misma) siempre da 1: hace falta al menos un cruce real.
+    if (!values.some((row, i) => row.some((v, j) => i !== j && v !== null))) {
+      return { empty: 'Pocos jugadores con estas estadísticas para correlacionar.' };
+    }
     return {
       node: (
         <Heatmap
@@ -1212,7 +1299,9 @@ export const CHARTS: Record<string, ChartRender> = {
       { label: 'Perdiendo', test: (m: TeamMatchRow) => (s(m, 'goals_for_ht') ?? 0) < (s(m, 'goals_against_ht') ?? 0) },
     ];
     const ms = matches.filter((m) => s(m, 'goals_for_ht') !== null);
+    if (!ms.length) return { empty: 'Sin marcador al descanso en el filtro elegido.' };
     return {
+      coverage: covered(matches, 'goals_for_ht'),
       node: (
         <BarChart
           stacked
@@ -1236,7 +1325,7 @@ export const CHARTS: Record<string, ChartRender> = {
     };
   },
   g66: ({ data }) => {
-    // Puntos por partido según cómo iba Boca en el 60, el 75 y el 85 (tarjetas s006 a s011).
+    // Puntos por partido según cómo iba el club en el 60, el 75 y el 85 (tarjetas s006 a s011).
     const ppg = (ids: string[], filter: (param: string) => boolean = () => true) => {
       const rows = ids.flatMap((id) => (data.situations[id] ?? []).filter((r) => filter(r.param)));
       const n = rows.reduce((a, r) => a + r.n, 0);
@@ -1268,6 +1357,7 @@ export const CHARTS: Record<string, ChartRender> = {
     };
   },
   g67: ({ matches }) => {
+    if (matches.length < 2) return { empty: 'Menos de dos partidos en el filtro elegido.' };
     const order = ['G', 'E', 'P'];
     const pairs = matches.slice(1).map((m, i) => [result(matches[i] ?? m), result(m)] as [string, string]);
     const values = countMatrix(pairs, order, order);
@@ -1288,8 +1378,9 @@ export const CHARTS: Record<string, ChartRender> = {
   },
 
   // --- M. Modelos, contexto y calendario -----------------------------------------------------
-  g68: ({ matches }) => {
+  g68: ({ data, matches }) => {
     const ms = matches.filter((m) => s(m, 'eq_prob_victoria') !== null).slice(-20);
+    if (!ms.length) return { empty: 'Sin probabilidades previas en el filtro elegido.' };
     return {
       node: (
         <BarChart
@@ -1301,7 +1392,7 @@ export const CHARTS: Record<string, ChartRender> = {
             { id: 'd', label: 'Derrota', slot: 3, values: ms.map((m) => s(m, 'eq_prob_derrota')) },
           ]}
           format={(v) => `${String(Math.round(v))} %`}
-          label="Probabilidades del Elo antes de cada partido; la letra es el resultado real"
+          label={`Probabilidades del ${data.isBoca ? 'Elo' : 'predictor'} antes de cada partido; la letra es el resultado real`}
         />
       ),
       table: {
@@ -1317,8 +1408,9 @@ export const CHARTS: Record<string, ChartRender> = {
       coverage: covered(matches, 'eq_prob_victoria'),
     };
   },
-  g69: ({ matches }) => {
+  g69: ({ data, matches }) => {
     const ms = matches.filter((m) => s(m, 'eq_prob_victoria') !== null);
+    if (!ms.length) return { empty: 'Sin probabilidades previas en el filtro elegido.' };
     const groups = [0, 25, 50, 75].map((lo) =>
       ms.filter((m) => (s(m, 'eq_prob_victoria') ?? 0) >= lo && (s(m, 'eq_prob_victoria') ?? 0) < lo + 25),
     );
@@ -1344,7 +1436,7 @@ export const CHARTS: Record<string, ChartRender> = {
             points={pts}
             xLabel="Probabilidad prevista (%)"
             yLabel="Victorias reales (%)"
-            label="Calibración del Elo: sobre la diagonal, el modelo acierta"
+            label={`Calibración del ${data.isBoca ? 'Elo' : 'predictor'}: sobre la diagonal, el modelo acierta`}
           />
           <p className="text-xs text-muted">
             Brier promedio: {brier === null ? 'n/d' : brier.toFixed(3)} (0 es perfecto; 0,667 es tirar una moneda entre
@@ -1364,23 +1456,27 @@ export const CHARTS: Record<string, ChartRender> = {
       ],
       'Puntos por partido de local y de visitante',
     ),
-  g71: ({ matches }) => ({
-    node: (
-      <Strip
-        items={matches.map((m) => ({
-          label: m.date.slice(8, 10),
-          slot: RESULT_SLOT[result(m)] ?? null,
-          title: `${matchLabel(m)}: ${String(m.goalsFor)}-${String(m.goalsAgainst)}`,
-        }))}
-        label="Calendario: día del mes y resultado de cada partido"
-      />
-    ),
-    table: {
-      head: ['Fecha', 'Rival', 'Resultado'],
-      rows: matches.map((m) => [m.date, m.opponent, `${String(m.goalsFor)}-${String(m.goalsAgainst)}`]),
-    },
-  }),
+  g71: ({ matches }) =>
+    matches.length
+      ? {
+          node: (
+            <Strip
+              items={matches.map((m) => ({
+                label: m.date.slice(8, 10),
+                slot: RESULT_SLOT[result(m)] ?? null,
+                title: `${matchLabel(m)}: ${String(m.goalsFor)}-${String(m.goalsAgainst)}`,
+              }))}
+              label="Calendario: día del mes y resultado de cada partido"
+            />
+          ),
+          table: {
+            head: ['Fecha', 'Rival', 'Resultado'],
+            rows: matches.map((m) => [m.date, m.opponent, `${String(m.goalsFor)}-${String(m.goalsAgainst)}`]),
+          },
+        }
+      : NO_MATCHES,
   g72: ({ matches, team }) => {
+    if (!matches.length) return NO_MATCHES;
     const kind = (m: TeamMatchRow): [string, Slot | null] =>
       m.goalsFor - m.goalsAgainst >= 3
         ? ['Goleada a favor', 1]
@@ -1425,6 +1521,7 @@ export const CHARTS: Record<string, ChartRender> = {
       ['eq_min_32_mas', '32 o más'],
     ] as const;
     const values = ids.map(([id]) => data.windowValues.todas?.[id] ?? null);
+    if (allNull(values)) return { empty: 'Sin reparto de minutos por edad.' };
     return {
       node: (
         <BarChart
@@ -1444,7 +1541,7 @@ export const CHARTS: Record<string, ChartRender> = {
       10,
     ),
   g76: ({ data, matches }) => {
-    const current = cumulative(matches.filter((m) => m.competitionCode.startsWith('liga')).map(points));
+    const current = cumulative(matches.filter((m) => isLeague(m.competitionCode)).map(points));
     const previous = cumulative(data.previousSeason.map((p) => p.points));
     const n = Math.max(current.length, previous.length);
     if (!previous.length) return { empty: 'No se cargó la temporada anterior.' };
@@ -1455,7 +1552,7 @@ export const CHARTS: Record<string, ChartRender> = {
           labels={labels}
           series={[
             { id: 'actual', label: String(SEASON), slot: 1, values: labels.map((_, i) => current[i] ?? null) },
-            { id: '2025', label: '2025', slot: 2, values: labels.map((_, i) => previous[i] ?? null) },
+            { id: 'anterior', label: String(SEASON - 1), slot: 2, values: labels.map((_, i) => previous[i] ?? null) },
           ]}
           label={`Puntos acumulados en la liga por partido jugado: ${String(SEASON)} contra ${String(SEASON - 1)}`}
         />
@@ -1477,7 +1574,7 @@ export const CHARTS: Record<string, ChartRender> = {
 
   // --- O. Táctica ----------------------------------------------------------------------------
   g85: ({ data, matches, team }) =>
-    formationChart(matches, (m) => data.formations[m.matchId]?.boca ?? null, `Formación de ${team}`),
+    formationChart(matches, (m) => data.formations[m.matchId]?.own ?? null, `Formación de ${team}`),
   g86: ({ data, matches }) =>
     formationChart(matches, (m) => data.formations[m.matchId]?.rival ?? null, 'Formación del rival'),
   g87: ({ data, team }) => {
@@ -1496,6 +1593,7 @@ export const CHARTS: Record<string, ChartRender> = {
   },
   g88: ({ matches }) => {
     const ms = matches.filter((m) => s(m, 'passes_against') !== null && s(m, 'defensive_actions_ppda'));
+    if (!ms.length) return { empty: 'Sin PPDA en el filtro elegido.' };
     const ppda = ms.map((m) => (s(m, 'passes_against') ?? 0) / (s(m, 'defensive_actions_ppda') ?? 1));
     return {
       node: (
@@ -1521,6 +1619,9 @@ export const CHARTS: Record<string, ChartRender> = {
       ['Regates', 'dribbles_successful'],
       ['Ataques peligrosos', 'dangerous_attacks'],
     ] as const;
+    const known = axes.filter(([, k]) => matches.some((m) => s(m, k) !== null)).length;
+    // Con menos de tres ejes el radar no dice nada (un club con solo la posesión).
+    if (known < 3) return { empty: 'Faltan estadísticas de estilo en el filtro elegido.' };
     const boca = axes.map(([, k]) => avg(matches.map((m) => s(m, k))) ?? 0);
     const rival = axes.map(([, k]) => avg(matches.map((m) => s(m, `${k}_against`))) ?? 0);
     const norm = (v: number, i: number) => (v / Math.max(boca[i] ?? 1, rival[i] ?? 1, 1e-9)) * 100;
@@ -1543,6 +1644,7 @@ export const CHARTS: Record<string, ChartRender> = {
   },
   g90: ({ matches }) => {
     const ms = matches.filter((m) => s(m, 'xg_open_play') !== null);
+    if (!ms.length) return { empty: 'Sin xG de jugada en el filtro elegido.' };
     return {
       node: (
         <BarChart
@@ -1564,6 +1666,7 @@ export const CHARTS: Record<string, ChartRender> = {
   },
   g91: ({ matches }) => {
     const ms = matches.filter((m) => s(m, 'xgot') !== null && s(m, 'xg') !== null);
+    if (!ms.length) return { empty: 'Sin xGOT en el filtro elegido.' };
     return {
       node: (
         <BarChart
@@ -1598,7 +1701,7 @@ export const CHARTS: Record<string, ChartRender> = {
   },
   g92: ({ matches }) =>
     byCompetition(
-      matches.filter((m) => s(m, 'big_chances') !== null),
+      withKey(matches, 'big_chances'),
       [
         { label: 'Creadas', slot: 1, value: (g) => avg(g.map((m) => s(m, 'big_chances'))) },
         { label: 'Falladas', slot: 5, value: (g) => avg(g.map((m) => s(m, 'big_chances_missed'))) },
@@ -1608,7 +1711,7 @@ export const CHARTS: Record<string, ChartRender> = {
     ),
   g93: ({ matches }) =>
     byCompetition(
-      matches.filter((m) => s(m, 'shots_inside_box') !== null),
+      withKey(matches, 'shots_inside_box'),
       [
         { label: 'Dentro del área', slot: 1, value: (g) => avg(g.map((m) => s(m, 'shots_inside_box'))) },
         { label: 'Fuera del área', slot: 2, value: (g) => avg(g.map((m) => s(m, 'shots_outside_box'))) },
@@ -1636,107 +1739,111 @@ export const CHARTS: Record<string, ChartRender> = {
     ),
 
   // --- P. Jugadores avanzados ----------------------------------------------------------------
-  g97: ({ data, regulars }) => ({
-    node: (
-      <Selectable
-        label="Jugador"
-        options={playerOptions(regulars)}
-        initial={String(regulars[0]?.playerId ?? '')}
-        render={(id) => {
-          const player = regulars.find((p) => String(p.playerId) === id);
-          if (!player) return null;
-          const ids = [
-            'goles_sin_penal',
-            'xg',
-            'remates_arco',
-            'asistencias',
-            'pases_clave',
-            'xa',
-            'pct_pases',
-            'regates_exitosos',
-            'intercepciones',
-            'entradas',
-            'recuperaciones',
-            'calificacion',
-          ];
-          const group = regulars.filter((p) => p.position === player.position);
-          const rows = ids.flatMap((sid) => {
-            const st = statById(data.playerCatalog, sid);
-            if (!st) return [];
-            const v = playerValue(player, st, st.per90);
-            const all = group
-              .map((p) => playerValue(p, st, st.per90))
-              .filter((x): x is number => typeof x === 'number');
-            return typeof v === 'number'
-              ? [{ label: st.name, value: rankAndPercentile(all, v, st.higherIsBetter).percentile }]
-              : [];
-          });
-          return (
-            <BarChart
-              horizontal
-              labels={rows.map((r) => r.label)}
-              series={[{ id: 'p', label: 'Percentil', slot: 1, values: rows.map((r) => r.value) }]}
-              label={`Percentiles de ${player.name} frente a su posición (cada 90 minutos)`}
-            />
-          );
-        }}
-      />
-    ),
-    table: { head: ['Jugador', 'Posición'], rows: regulars.map((p) => [p.name, p.position]) },
-  }),
-  g98: ({ data, matches, regulars }) => ({
-    node: (
-      <Selectable
-        label="Jugador"
-        options={playerOptions(regulars)}
-        initial={String(regulars[0]?.playerId ?? '')}
-        render={(id) => playerSeries(data, matches, Number(id), 'rating', 'Calificación', false)}
-      />
-    ),
-    table: {
-      head: ['Jugador', 'Calificación media'],
-      rows: regulars.map((p) => [p.name, pv(p, data.playerCatalog, 'calificacion')]),
-    },
-  }),
-  g99: ({ data, regulars }) => ({
-    node: (
-      <ScatterChart
-        medians
-        points={regulars
-          .filter((p) => p.position !== 'Arquero')
-          .flatMap((p) => {
-            const x = pv(p, data.playerCatalog, 'pases_clave', true);
-            const y = pv(p, data.playerCatalog, 'remates', true);
-            return x === null || y === null
-              ? []
-              : [
-                  {
-                    x,
-                    y,
-                    label: p.name,
-                    slot: p.position === 'Delantero' ? 1 : p.position === 'Mediocampista' ? 3 : 2,
-                  },
-                ];
-          })}
-        groups={[
-          { label: 'Delanteros', slot: 1 },
-          { label: 'Mediocampistas', slot: 4 },
-          { label: 'Defensores', slot: 2 },
-        ]}
-        xLabel="Pases clave cada 90"
-        yLabel="Remates cada 90"
-        label="Creadores (derecha) frente a definidores (arriba)"
-      />
-    ),
-    table: {
-      head: ['Jugador', 'Pases clave cada 90', 'Remates cada 90'],
-      rows: regulars.map((p) => [
-        p.name,
-        pv(p, data.playerCatalog, 'pases_clave', true),
-        pv(p, data.playerCatalog, 'remates', true),
-      ]),
-    },
-  }),
+  g97: ({ data, regulars }) => {
+    const ids = [
+      'goles_sin_penal',
+      'xg',
+      'remates_arco',
+      'asistencias',
+      'pases_clave',
+      'xa',
+      'pct_pases',
+      'regates_exitosos',
+      'intercepciones',
+      'entradas',
+      'recuperaciones',
+      'calificacion',
+    ];
+    if (!regulars.some((p) => ids.some((id) => pv(p, data.playerCatalog, id) !== null))) return NO_PLAYERS;
+    return {
+      node: (
+        <Selectable
+          label="Jugador"
+          options={playerOptions(regulars)}
+          initial={String(regulars[0]?.playerId ?? '')}
+          render={(id) => {
+            const player = regulars.find((p) => String(p.playerId) === id);
+            if (!player) return null;
+            const group = regulars.filter((p) => p.position === player.position);
+            const rows = ids.flatMap((sid) => {
+              const st = statById(data.playerCatalog, sid);
+              if (!st) return [];
+              const v = playerValue(player, st, st.per90);
+              const all = group
+                .map((p) => playerValue(p, st, st.per90))
+                .filter((x): x is number => typeof x === 'number');
+              return typeof v === 'number'
+                ? [{ label: st.name, value: rankAndPercentile(all, v, st.higherIsBetter).percentile }]
+                : [];
+            });
+            return (
+              <BarChart
+                horizontal
+                labels={rows.map((r) => r.label)}
+                series={[{ id: 'p', label: 'Percentil', slot: 1, values: rows.map((r) => r.value) }]}
+                label={`Percentiles de ${player.name} frente a su posición (cada 90 minutos)`}
+              />
+            );
+          }}
+        />
+      ),
+      table: { head: ['Jugador', 'Posición'], rows: regulars.map((p) => [p.name, p.position]) },
+    };
+  },
+  g98: ({ data, matches, regulars }) => {
+    const first = firstWith(data, regulars, 'rating');
+    if (!first) return { empty: 'No hay calificaciones por partido de los jugadores.' };
+    return {
+      node: (
+        <Selectable
+          label="Jugador"
+          options={playerOptions(regulars)}
+          initial={String(first.playerId)}
+          render={(id) => playerSeries(data, matches, id, 'rating', 'Calificación', false)}
+        />
+      ),
+      table: {
+        head: ['Jugador', 'Calificación media'],
+        rows: regulars.map((p) => [p.name, pv(p, data.playerCatalog, 'calificacion')]),
+      },
+    };
+  },
+  g99: ({ data, regulars }) => {
+    const pts = regulars
+      .filter((p) => p.position !== 'Arquero')
+      .flatMap((p): ScatterPoint[] => {
+        const x = pv(p, data.playerCatalog, 'pases_clave', true);
+        const y = pv(p, data.playerCatalog, 'remates', true);
+        return x === null || y === null
+          ? []
+          : [{ x, y, label: p.name, slot: p.position === 'Delantero' ? 1 : p.position === 'Mediocampista' ? 3 : 2 }];
+      });
+    if (pts.length < 3) return { empty: 'Pocos jugadores con pases clave y remates.' };
+    return {
+      node: (
+        <ScatterChart
+          medians
+          points={pts}
+          groups={[
+            { label: 'Delanteros', slot: 1 },
+            { label: 'Mediocampistas', slot: 4 },
+            { label: 'Defensores', slot: 2 },
+          ]}
+          xLabel="Pases clave cada 90"
+          yLabel="Remates cada 90"
+          label="Creadores (derecha) frente a definidores (arriba)"
+        />
+      ),
+      table: {
+        head: ['Jugador', 'Pases clave cada 90', 'Remates cada 90'],
+        rows: regulars.map((p) => [
+          p.name,
+          pv(p, data.playerCatalog, 'pases_clave', true),
+          pv(p, data.playerCatalog, 'remates', true),
+        ]),
+      },
+    };
+  },
   g100: ({ data, regulars }) =>
     rankingChart(
       regulars
@@ -1751,6 +1858,7 @@ export const CHARTS: Record<string, ChartRender> = {
       { label: 'Local', rows: matches.filter((m) => m.home) },
       { label: 'Visitante', rows: matches.filter((m) => !m.home) },
     ];
+    if (!matches.some((m) => s(m, 'xg') !== null)) return { empty: 'Sin xG en el filtro elegido.' };
     return {
       node: (
         <BarChart
@@ -1784,6 +1892,7 @@ export const CHARTS: Record<string, ChartRender> = {
     };
   },
   g102: ({ matches }) => {
+    if (!matches.length) return NO_MATCHES;
     const sides = [
       { label: 'Local', rows: matches.filter((m) => m.home) },
       { label: 'Visitante', rows: matches.filter((m) => !m.home) },
@@ -1900,7 +2009,7 @@ export const CHARTS: Record<string, ChartRender> = {
           options={playerOptions(withSeries)}
           initial={String(withSeries[0]?.playerId ?? '')}
           render={(id) => {
-            const byMatch = data.metricSeries[Number(id)] ?? {};
+            const byMatch = data.metricSeries[id] ?? {};
             const ms = matches.filter((m) => byMatch[m.matchId]);
             if (ms.length < 2) return <p className="text-sm text-muted">Sin datos: menos de dos partidos con valor.</p>;
             return (
@@ -1952,7 +2061,7 @@ export const CHARTS: Record<string, ChartRender> = {
           options={playerOptions(withDetail)}
           initial={String(withDetail[0]?.playerId ?? '')}
           render={(id) => {
-            const comps = data.projectionDetail[Number(id)]?.components ?? {};
+            const comps = data.projectionDetail[id]?.components ?? {};
             const axes = Object.keys(LABELS).filter((k) => comps[k] !== undefined);
             return (
               <Radar
@@ -2082,7 +2191,7 @@ function perMatchLineFromValues(
   name: string,
   coverage?: string,
 ): ChartOutput {
-  if (ms.length < 2) return { empty: 'Menos de dos partidos con este dato en el filtro elegido.' };
+  if (ms.length < 2 || allNull(values)) return { empty: 'Menos de dos partidos con este dato en el filtro elegido.' };
   return {
     node: <LineChart labels={ms.map(day)} series={[{ id: 'v', label: name, slot: 1, values }]} label={name} />,
     table: { head: ['Partido', name], rows: ms.map((m, i) => [matchLabel(m), values[i] ?? null]) },
@@ -2122,10 +2231,10 @@ function scatterMatches(
 
 function goalTypes(ms: TeamMatchRow[], suffix: string): ChartOutput {
   const liga = ms.filter((m) => s(m, `goals_header${suffix}`) !== null);
-  const total = sum(liga.map((m) => (suffix ? m.goalsAgainst : m.goalsFor)));
-  const header = sum(liga.map((m) => s(m, `goals_header${suffix}`)));
-  const outside = sum(liga.map((m) => s(m, `goals_outside_box${suffix}`)));
-  const penalty = sum(liga.map((m) => s(m, `goals_penalty${suffix}`)));
+  const total = sum(liga.map((m) => (suffix ? m.goalsAgainst : m.goalsFor))) ?? 0;
+  const header = sum(liga.map((m) => s(m, `goals_header${suffix}`))) ?? 0;
+  const outside = sum(liga.map((m) => s(m, `goals_outside_box${suffix}`))) ?? 0;
+  const penalty = sum(liga.map((m) => s(m, `goals_penalty${suffix}`))) ?? 0;
   const slices = [
     { label: 'De cabeza', value: header },
     { label: 'De afuera del área', value: outside },
@@ -2167,7 +2276,7 @@ function formationChart(ms: TeamMatchRow[], f: (m: TeamMatchRow) => string | nul
 function playerSeries(
   data: LandingData,
   ms: TeamMatchRow[],
-  playerId: number,
+  playerId: string,
   key: string,
   label: string,
   smooth: boolean,
@@ -2217,10 +2326,20 @@ function playerScatter(
   };
 }
 
-function ScatterConfig({ players, catalog }: { players: PlayerRow[]; catalog: StatDef[] }) {
+function ScatterConfig({
+  players,
+  catalog,
+  initialX,
+  initialY,
+}: {
+  players: PlayerRow[];
+  catalog: StatDef[];
+  initialX: string;
+  initialY: string;
+}) {
   const options = statOptions(catalog);
-  const [xId, setX] = useState('xg');
-  const [yId, setY] = useState('goles');
+  const [xId, setX] = useState(initialX);
+  const [yId, setY] = useState(initialY);
   const xs = statById(catalog, xId);
   const ys = statById(catalog, yId);
   const pts = players.flatMap((p): ScatterPoint[] => {

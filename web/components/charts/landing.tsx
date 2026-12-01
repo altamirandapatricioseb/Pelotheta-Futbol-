@@ -13,7 +13,7 @@ import { formatDateTime } from '@/lib/format';
 import type { TeamMatchRow } from '@/lib/stats/catalog';
 
 import { ChartCard } from './chart-card';
-import { CHARTS, type ChartContext } from './definitions';
+import { CHARTS, type ChartContext, type ChartOutput } from './definitions';
 import { SEASON } from '@/lib/season';
 
 const CATEGORIES: Record<string, string> = {
@@ -36,7 +36,8 @@ const CATEGORIES: Record<string, string> = {
   Q: 'Tendencias',
 };
 
-// Fuente de cada categoría y las excepciones por gráfico (lo que se muestra al pie de la tarjeta).
+// Fuente de cada categoría y las excepciones por gráfico (lo que se muestra al pie de la tarjeta). Boca
+// suma fuentes propias (StrikerAPI, Statshub); el resto de los clubes sale del archivo abierto.
 const CATEGORY_SOURCE: Record<string, string> = {
   A: 'Promiedos',
   B: 'Promiedos',
@@ -69,6 +70,26 @@ const CHART_SOURCE: Record<string, string> = {
   g109: 'Predictor propio (resultados de Promiedos, StrikerAPI y transfermarkt-datasets)',
   g110: 'transfermarkt-datasets',
 };
+const CLUB_CATEGORY_SOURCE: Record<string, string> = {
+  G: 'Promiedos y perfiles propios sobre Bzzoiro y ScoutingStats',
+  I: 'Promiedos y cálculo propio',
+  K: 'Cálculo propio sobre Promiedos',
+  M: 'Cálculo propio sobre Promiedos',
+  N: 'Cálculo propio (sección 6.1)',
+  P: 'Promiedos y perfiles propios sobre Bzzoiro y ScoutingStats',
+};
+const CLUB_CHART_SOURCE: Record<string, string> = {
+  g02: 'Promiedos (tabla anual de la liga)',
+  g57: 'Promiedos (goleadores de la liga)',
+  g58: 'Promiedos (partidos de la liga)',
+  g108: 'transfermarkt-datasets y modelo de valor propio',
+  g109: 'Predictor propio sobre resultados de Promiedos',
+  g110: 'transfermarkt-datasets',
+};
+const sourceOf = (c: ChartDef, isBoca: boolean) =>
+  isBoca
+    ? (CHART_SOURCE[c.id] ?? CATEGORY_SOURCE[c.category] ?? 'Promiedos')
+    : (CLUB_CHART_SOURCE[c.id] ?? CLUB_CATEGORY_SOURCE[c.category] ?? 'Promiedos');
 
 type Venue = 'todos' | 'local' | 'visitante';
 
@@ -104,8 +125,11 @@ const pts = (m: TeamMatchRow) => (m.goalsFor > m.goalsAgainst ? 3 : m.goalsFor =
 function tiles(category: string, ctx: ChartContext): Tile[] {
   const { matches: ms, data, regulars } = ctx;
   const n = ms.length;
-  const goals = ms.reduce((a, m) => a + m.goalsFor, 0);
-  const against = ms.reduce((a, m) => a + m.goalsAgainst, 0);
+  // Sin partidos o sin plantel, n/d en vez de un cero inventado.
+  const goals = n ? ms.reduce((a, m) => a + m.goalsFor, 0) : null;
+  const against = n ? ms.reduce((a, m) => a + m.goalsAgainst, 0) : null;
+  const count = (k: number) => (data.players.length ? k : null);
+  const withHt = ms.filter((m) => val(m, 'goals_for_ht') !== null && val(m, 'goals_against_ht') !== null);
   const player = (id: string) => {
     const best = data.players
       .map((p) => ({ p, v: p.stats[id] ?? null }))
@@ -119,13 +143,13 @@ function tiles(category: string, ctx: ChartContext): Tile[] {
         { label: 'Partidos', value: n, format: int },
         { label: 'Puntos por partido', value: n ? ms.reduce((a, m) => a + pts(m), 0) / n : null, format: dec2 },
         { label: 'Victorias', value: share(ms, (m) => m.goalsFor > m.goalsAgainst), format: pct },
-        { label: 'Diferencia de gol', value: goals - against, format: int },
+        { label: 'Diferencia de gol', value: goals === null || against === null ? null : goals - against, format: int },
       ];
     case 'B':
       return [
         { label: 'Goles a favor', value: goals, format: int },
         { label: 'Goles en contra', value: against, format: int },
-        { label: 'Goles por partido', value: n ? goals / n : null, format: dec2 },
+        { label: 'Goles por partido', value: n && goals !== null ? goals / n : null, format: dec2 },
         { label: 'Partidos sin marcar', value: share(ms, (m) => m.goalsFor === 0), format: pct },
       ];
     case 'C':
@@ -144,7 +168,7 @@ function tiles(category: string, ctx: ChartContext): Tile[] {
     case 'E':
       return [
         { label: 'Vallas invictas', value: share(ms, (m) => m.goalsAgainst === 0), format: pct },
-        { label: 'Goles recibidos por partido', value: n ? against / n : null, format: dec2 },
+        { label: 'Goles recibidos por partido', value: n && against !== null ? against / n : null, format: dec2 },
         { label: 'Remates del rival por partido', value: mean(ms, 'shots_total_against'), format: dec1 },
       ];
     case 'F':
@@ -157,14 +181,14 @@ function tiles(category: string, ctx: ChartContext): Tile[] {
       const scorer = player('goles');
       const assister = player('asistencias');
       return [
-        { label: 'Jugadores usados', value: data.players.filter((p) => p.minutes > 0).length, format: int },
+        { label: 'Jugadores usados', value: count(data.players.filter((p) => p.minutes > 0).length), format: int },
         { label: 'Goleador', value: scorer.value, format: int, hint: scorer.hint },
         { label: 'Máximo asistidor', value: assister.value, format: int, hint: assister.hint },
       ];
     }
     case 'H':
       return [
-        { label: 'Con 450 minutos o más', value: regulars.length, format: int },
+        { label: 'Con 450 minutos o más', value: count(regulars.length), format: int },
         { label: 'Más minutos', value: regulars[0]?.minutes ?? null, format: int, hint: regulars[0]?.name },
         { label: 'Cambios en el once por partido', value: mean(ms, 'eq_rotacion'), format: dec1 },
       ];
@@ -190,8 +214,13 @@ function tiles(category: string, ctx: ChartContext): Tile[] {
     case 'K':
       return [
         { label: 'xPts propio', value: total(ms, 'eq_xpts'), format: dec1 },
-        { label: 'Puntos reales', value: ms.reduce((a, m) => a + pts(m), 0), format: int },
-        { label: 'Brier medio del Elo', value: mean(ms, 'eq_brier'), format: dec2, hint: '0 es perfecto' },
+        { label: 'Puntos reales', value: n ? ms.reduce((a, m) => a + pts(m), 0) : null, format: int },
+        {
+          label: data.isBoca ? 'Brier medio del Elo' : 'Brier medio del predictor',
+          value: mean(ms, 'eq_brier'),
+          format: dec2,
+          hint: '0 es perfecto',
+        },
       ];
     case 'L':
       return [
@@ -199,7 +228,7 @@ function tiles(category: string, ctx: ChartContext): Tile[] {
         { label: 'Puntos perdidos con ventaja', value: total(ms, 'points_dropped_from_ahead'), format: int },
         {
           label: 'Ganando al descanso',
-          value: share(ms, (m) => (val(m, 'goals_for_ht') ?? 0) > (val(m, 'goals_against_ht') ?? 0)),
+          value: share(withHt, (m) => (val(m, 'goals_for_ht') ?? 0) > (val(m, 'goals_against_ht') ?? 0)),
           format: pct,
         },
       ];
@@ -219,7 +248,7 @@ function tiles(category: string, ctx: ChartContext): Tile[] {
       return [
         {
           label: 'Jugadores con Potencial',
-          value: data.players.filter((p) => p.stats.potencial_beta !== undefined).length,
+          value: count(data.players.filter((p) => p.stats.potencial_beta !== undefined).length),
           format: int,
         },
         { label: 'Mayor Potencial β', value: best.value, format: dec1, hint: best.hint },
@@ -229,7 +258,7 @@ function tiles(category: string, ctx: ChartContext): Tile[] {
       return [
         {
           label: 'Formaciones usadas',
-          value: new Set(ms.flatMap((m) => data.formations[m.matchId]?.boca ?? [])).size,
+          value: new Set(ms.flatMap((m) => data.formations[m.matchId]?.own ?? [])).size || null,
           format: int,
         },
         { label: 'Duelos ganados por partido', value: mean(ms, 'duels_won'), format: dec1 },
@@ -237,7 +266,7 @@ function tiles(category: string, ctx: ChartContext): Tile[] {
       ];
     case 'P':
       return [
-        { label: 'Jugadores de referencia', value: regulars.length, format: int, hint: '450 minutos o más' },
+        { label: 'Jugadores de referencia', value: count(regulars.length), format: int, hint: '450 minutos o más' },
         {
           label: 'Calificación más alta',
           value: player('calificacion').value,
@@ -272,8 +301,22 @@ export function Landing({ data, charts }: { data: LandingData; charts: ChartDef[
     );
     const minMinutes = data.params.MIN_MINUTES ?? 450;
     const regulars = data.players.filter((p) => p.minutes >= minMinutes).sort((a, b) => b.minutes - a.minutes);
-    return { data, matches, regulars, team: data.teamName ?? 'Boca Juniors' };
+    return { data, matches, regulars, team: data.team };
   }, [data, competition, venue]);
+
+  // Cada dibujo se calcula una vez: la grilla lo muestra y el subtítulo cuenta los que dan datos del club.
+  const outputs = useMemo(
+    () =>
+      new Map(
+        charts.map((c) => {
+          const render = CHARTS[c.id];
+          const out: ChartOutput =
+            c.available && render ? render(ctx) : { empty: c.reason || 'Este gráfico todavía no tiene datos.' };
+          return [c.id, out] as const;
+        }),
+      ),
+    [charts, ctx],
+  );
 
   const sections = useMemo(
     () =>
@@ -315,7 +358,7 @@ export function Landing({ data, charts }: { data: LandingData; charts: ChartDef[
   }, [active]);
 
   const updated = data.updated ? formatDateTime(data.updated) : null;
-  const working = charts.filter((c) => c.available).length;
+  const working = [...outputs.values()].filter((o) => !('empty' in o)).length;
 
   return (
     <div className="grid gap-6 [&>*]:min-w-0">
@@ -325,8 +368,7 @@ export function Landing({ data, charts }: { data: LandingData; charts: ChartDef[
             <span className="title-trace">Gráficos</span>
           </h1>
           <p className="mt-2 text-muted">
-            {data.teamName ?? 'Boca Juniors'} {SEASON} · {charts.length} gráficos en {sections.length} categorías ·{' '}
-            {working} con datos
+            {data.team} {SEASON} · {charts.length} gráficos en {sections.length} categorías · {working} con datos
           </p>
         </div>
         <div
@@ -409,14 +451,12 @@ export function Landing({ data, charts }: { data: LandingData; charts: ChartDef[
           </ul>
           <div className="chart-grid-layout">
             {s.charts.map((c) => {
-              const render = CHARTS[c.id];
-              const out =
-                c.available && render ? render(ctx) : { empty: c.reason || 'Este gráfico todavía no tiene datos.' };
+              const out = outputs.get(c.id) ?? { empty: 'Este gráfico todavía no tiene datos.' };
               const common = {
                 id: c.id,
                 number: c.id.slice(1),
                 title: c.title,
-                source: CHART_SOURCE[c.id] ?? CATEGORY_SOURCE[c.category] ?? 'Promiedos',
+                source: sourceOf(c, data.isBoca),
                 updated,
                 origin: c.origin?.href,
                 originLabel: c.origin?.label,

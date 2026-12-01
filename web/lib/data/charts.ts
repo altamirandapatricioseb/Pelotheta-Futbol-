@@ -1,6 +1,7 @@
 import 'server-only';
 
 import type { DataResult } from '@/lib/data/players';
+import { forTeam } from '@/lib/situations/board';
 import { createApiClient } from '@/lib/supabase/server';
 
 export interface ChartDef {
@@ -25,8 +26,10 @@ function fail(cause: unknown): { ok: false; code: 'PEL-DB-001'; detail: string }
 const PAGES = new Set(['equipo', 'jugadores', 'situaciones', 'comparar', 'valor', 'predictor']);
 const PARAMS = /^([a-z]+=[a-z0-9_]+(&[a-z]+=[a-z0-9_]+)*)?$/;
 
-/** Catálogo de gráficos de la Interfaz 1 con su origen (`api.chart_catalog` y `api.chart_source_map`). */
-export async function getChartCatalog(): Promise<DataResult<ChartDef[]>> {
+/** Catálogo de gráficos de la Interfaz 1 con su origen (`api.chart_catalog` y `api.chart_source_map`).
+ * Con `team` (otro club), los rótulos que dicen «Boca» llevan su nombre. */
+export async function getChartCatalog(team?: string): Promise<DataResult<ChartDef[]>> {
+  const name = (text: string) => (team ? forTeam(text, team) : text);
   try {
     const api = createApiClient();
     const [charts, sources] = await Promise.all([
@@ -49,7 +52,7 @@ export async function getChartCatalog(): Promise<DataResult<ChartDef[]>> {
         if (stat && !detail.has(s.chart_id)) {
           detail.set(s.chart_id, {
             href: `/estadistica/${stat}?${params.toString()}`,
-            label: s.label_es ?? 'Desglosada',
+            label: name(s.label_es ?? 'Desglosada'),
           });
         }
         continue;
@@ -57,7 +60,7 @@ export async function getChartCatalog(): Promise<DataResult<ChartDef[]>> {
       if (!PAGES.has(s.target_ref) || origin.has(s.chart_id)) continue;
       origin.set(s.chart_id, {
         href: s.params ? `/${s.target_ref}?${s.params}` : `/${s.target_ref}`,
-        label: s.label_es ?? 'Origen',
+        label: name(s.label_es ?? 'Origen'),
       });
     }
     return {
@@ -68,7 +71,7 @@ export async function getChartCatalog(): Promise<DataResult<ChartDef[]>> {
               {
                 id: c.chart_id,
                 category: c.category,
-                title: c.title_es,
+                title: name(c.title_es),
                 type: c.chart_type ?? '',
                 available: c.available ?? false,
                 reason: c.reason_es ?? '',

@@ -53,9 +53,10 @@ export function SiteHeader({ teamMark, systemMark }: SiteHeaderProps) {
   return (
     <header className="site-header" data-compact={compact || undefined}>
       <div className="site-header__bar">
-        <Link href="/graficos" className="site-header__side focus-ring rounded-md">
+        {/* El equipo se cambia acá: las interfaces son las mismas para todos y solo cambian los datos. */}
+        <Link href="/elegir" className="site-header__side focus-ring rounded-md" title="Cambiar de equipo">
           {teamMark}
-          <span className="sr-only">, ir a los gráficos del equipo</span>
+          <span className="sr-only">, cambiar de equipo</span>
         </Link>
 
         <nav aria-label="Interfaces" className="site-header__nav">

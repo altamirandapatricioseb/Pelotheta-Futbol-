@@ -44,7 +44,8 @@ export default async function ClubsPage() {
                       .filter((c) => (c.league ?? 'Otras') === league)
                       .map((c) => (
                         <li key={c.uid}>
-                          <Link href={`/club/${c.uid}`} className="focus-ring underline">
+                          {/* Sin precarga: /club/<uid> elige el club (fija la cookie) y solo debe correr con el clic. */}
+                          <Link href={`/club/${c.uid}`} prefetch={false} className="focus-ring underline">
                             {c.name}
                           </Link>
                         </li>

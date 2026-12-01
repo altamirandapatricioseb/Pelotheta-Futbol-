@@ -20,7 +20,7 @@ import { formatDateTime, formatNumber, NOT_AVAILABLE } from '@/lib/format';
 import { playerMatchValue, teamVsSeason, type TeamStatLine } from '@/lib/match/match';
 import { formatStat, type StatDef } from '@/lib/stats/catalog';
 
-// Cara a cara: estadística de Boca y la misma del rival (la posesión del rival es el resto a 100).
+// Cara a cara: estadística del equipo elegido y la misma del rival (la posesión del rival es el resto a 100).
 const FACE_OFF: [string, string, string][] = [
   ['eq_posesion', 'resto', 'Posesión'],
   ['eq_xg', 'eq_xg_contra', 'xG'],
@@ -66,7 +66,16 @@ const SKIP_GROUPS = new Set([
   'Local y visitante',
 ]);
 
-const LINE_ORDER = ['Arquero', 'Defensa', 'Centrocampista', 'Mediocampista', 'Volante', 'Delantero', 'Centro'];
+const LINE_ORDER = [
+  'Arquero',
+  'Defensa',
+  'Defensor',
+  'Centrocampista',
+  'Mediocampista',
+  'Volante',
+  'Delantero',
+  'Centro',
+];
 const lineRank = (position: string | null) => {
   const i = LINE_ORDER.findIndex((l) => position?.startsWith(l));
   return i < 0 ? LINE_ORDER.length : i;
@@ -74,20 +83,23 @@ const lineRank = (position: string | null) => {
 
 const day = (iso: string) => iso.split('-').reverse().join('/');
 
-/** Página de un partido de Boca: ficha, goles, cara a cara, jugadores y estadísticas contra la temporada. */
+/**
+ * Página de un partido del equipo elegido (Boca o cualquier club): ficha, goles, cara a cara, jugadores y
+ * estadísticas contra la temporada; con el archivo abierto, también planilla, tabla y otros cruces.
+ */
 export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) {
   const router = useRouter();
-  const { match } = data;
+  const { match, teamName } = data;
   const teamById = useMemo(() => new Map(data.teamCatalog.map((s) => [s.id, s])), [data.teamCatalog]);
   const playerById = useMemo(() => new Map(data.playerCatalog.map((s) => [s.id, s])), [data.playerCatalog]);
   const outcome =
     match.goalsFor > match.goalsAgainst ? 'Victoria' : match.goalsFor < match.goalsAgainst ? 'Derrota' : 'Empate';
   const home = match.home
-    ? { name: 'Boca Juniors', goals: match.goalsFor }
+    ? { name: teamName, goals: match.goalsFor }
     : { name: match.opponent, goals: match.goalsAgainst };
   const away = match.home
     ? { name: match.opponent, goals: match.goalsAgainst }
-    : { name: 'Boca Juniors', goals: match.goalsFor };
+    : { name: teamName, goals: match.goalsFor };
 
   const lines = useMemo(
     () =>
@@ -126,8 +138,10 @@ export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) 
   );
 
   const teamDetail = (statId: string) => `/estadistica/${statId}?entidad=equipo`;
-  const playerDetail = (statId: string, playerId: number) =>
-    `/estadistica/${statId}?entidad=jugador&id=${String(playerId)}`;
+  const playerDetail = (statId: string, playerId: string) =>
+    `/estadistica/${statId}?entidad=jugador&id=${encodeURIComponent(playerId)}`;
+  const matchHref = (id: string | number) => `/partido/${encodeURIComponent(String(id))}`;
+  const inSeason = new Set(data.season.map((m) => String(m.matchId)));
 
   return (
     <div className="grid gap-8">
@@ -155,12 +169,12 @@ export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) 
         </span>
         <span className="ml-auto flex gap-2">
           {data.prev ? (
-            <Link href={`/partido/${String(data.prev.id)}`} className="chip focus-ring" title="Partido anterior">
+            <Link href={matchHref(data.prev.id)} className="chip focus-ring" title="Partido anterior">
               <ArrowLeftIcon size={14} aria-hidden="true" /> {data.prev.label}
             </Link>
           ) : null}
           {data.next ? (
-            <Link href={`/partido/${String(data.next.id)}`} className="chip focus-ring" title="Partido siguiente">
+            <Link href={matchHref(data.next.id)} className="chip focus-ring" title="Partido siguiente">
               {data.next.label} <ArrowRightIcon size={14} aria-hidden="true" />
             </Link>
           ) : null}
@@ -184,7 +198,8 @@ export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) 
         <p
           className={`text-center text-sm font-bold ${outcome === 'Victoria' ? 'value-best' : outcome === 'Derrota' ? 'value-worst' : 'text-muted'}`}
         >
-          {outcome} de Boca{match.home ? ' de local' : ' de visitante'}
+          {outcome} de {teamName}
+          {match.home ? ' de local' : ' de visitante'}
           {data.penalties ? ` · penales ${String(data.penalties.for)}-${String(data.penalties.against)}` : ''}
         </p>
         <dl className="match-facts">
@@ -203,7 +218,7 @@ export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) 
             <dt>Directores técnicos</dt>
             <dd>
               {data.context?.bocaCoach || data.context?.rivalCoach
-                ? `Boca ${data.context.bocaCoach ?? NOT_AVAILABLE} · rival ${data.context.rivalCoach ?? NOT_AVAILABLE}`
+                ? `${teamName} ${data.context.bocaCoach ?? NOT_AVAILABLE} · rival ${data.context.rivalCoach ?? NOT_AVAILABLE}`
                 : NOT_AVAILABLE}
             </dd>
           </div>
@@ -211,7 +226,7 @@ export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) 
             <dt>Formación</dt>
             <dd>
               {data.formation
-                ? `Boca ${data.formation.boca ?? NOT_AVAILABLE} · rival ${data.formation.rival ?? NOT_AVAILABLE}`
+                ? `${teamName} ${data.formation.boca ?? NOT_AVAILABLE} · rival ${data.formation.rival ?? NOT_AVAILABLE}`
                 : NOT_AVAILABLE}
             </dd>
           </div>
@@ -246,10 +261,10 @@ export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) 
                   </span>
                   <SoccerBallIcon size={14} aria-hidden="true" />
                   <span>
-                    {g.player}
+                    {g.player ?? 'Gol'}
                     {g.penalty ? ' (penal)' : ''}
                   </span>
-                  <span className="text-xs text-muted">{g.boca ? 'Boca' : match.opponent}</span>
+                  <span className="text-xs text-muted">{g.boca ? teamName : match.opponent}</span>
                 </li>
               ))}
             </ol>
@@ -258,7 +273,7 @@ export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) 
           )}
           {data.goals.length > 0 && data.goals.length < match.goalsFor + match.goalsAgainst ? (
             <p className="text-xs text-muted">
-              Faltan {match.goalsFor + match.goalsAgainst - data.goals.length} goles sin remate registrado (por ejemplo,
+              Faltan {match.goalsFor + match.goalsAgainst - data.goals.length} goles sin minuto registrado (por ejemplo,
               en contra).
             </p>
           ) : null}
@@ -286,7 +301,7 @@ export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) 
               })}
             </ul>
             <p className="text-xs text-muted">
-              <span className="chart-key chart-key--box" style={{ background: 'var(--series-1)' }} /> Boca ·{' '}
+              <span className="chart-key chart-key--box" style={{ background: 'var(--series-1)' }} /> {teamName} ·{' '}
               <span className="chart-key chart-key--box" style={{ background: 'var(--series-2)' }} /> {match.opponent}
             </p>
           </section>
@@ -302,17 +317,17 @@ export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) 
               </h2>
               <LineChart
                 labels={data.momentum.map((m) => `${String(m.minute)}'`)}
-                series={[{ id: 'm', label: 'Boca', slot: 1, values: data.momentum.map((m) => m.value) }]}
+                series={[{ id: 'm', label: teamName, slot: 1, values: data.momentum.map((m) => m.value) }]}
                 area
-                label="Momentum del partido minuto a minuto: arriba domina Boca, abajo el rival"
+                label={`Momentum del partido minuto a minuto: arriba domina ${teamName}, abajo el rival`}
               />
-              <p className="text-xs text-muted">Arriba de 0 domina Boca; abajo, el rival.</p>
+              <p className="text-xs text-muted">Arriba de 0 domina {teamName}; abajo, el rival.</p>
             </section>
           ) : null}
           {data.shots.length ? (
             <section aria-labelledby="remates" className="chart-card">
               <h2 id="remates" className="text-base font-bold">
-                Remates de Boca
+                Remates de {teamName}
               </h2>
               <ShotMap
                 shots={data.shots
@@ -322,9 +337,9 @@ export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) 
                     y: s.y,
                     xg: s.xg,
                     goal: s.goal,
-                    title: `${s.minute !== null ? `${String(s.minute)}' · ` : ''}${s.player ?? 'Boca'} · xG ${s.xg.toFixed(2).replace('.', ',')}`,
+                    title: `${s.minute !== null ? `${String(s.minute)}' · ` : ''}${s.player ?? teamName} · xG ${s.xg.toFixed(2).replace('.', ',')}`,
                   }))}
-                label={`Remates de Boca contra ${match.opponent}: tamaño según xG, relleno si fue gol`}
+                label={`Remates de ${teamName} contra ${match.opponent}: tamaño según xG, relleno si fue gol`}
               />
             </section>
           ) : null}
@@ -334,7 +349,7 @@ export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) 
       {lineup.length ? (
         <section aria-labelledby="jugadores" className="grid gap-3">
           <h2 id="jugadores" className="text-xl font-bold">
-            Jugadores de Boca
+            Jugadores de {teamName}
           </h2>
           <div className="data-table-wrap match-table">
             <table
@@ -344,12 +359,13 @@ export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) 
                 const cell = (e.target as HTMLElement).closest<HTMLElement>('td[data-stat]');
                 const row = cell?.closest<HTMLElement>('tr[data-player]');
                 if (cell?.dataset.stat && row?.dataset.player) {
-                  router.push(playerDetail(cell.dataset.stat, Number(row.dataset.player)));
+                  router.push(playerDetail(cell.dataset.stat, row.dataset.player));
                 }
               }}
             >
               <caption className="sr-only">
-                Jugadores de Boca en el partido. Doble clic en una celda abre la estadística desglosada del jugador.
+                Jugadores de {teamName} en el partido. Doble clic en una celda abre la estadística desglosada del
+                jugador.
               </caption>
               <thead>
                 <tr>
@@ -365,12 +381,15 @@ export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) 
               <tbody>
                 {lineup.map((p, i) => (
                   <tr
-                    key={p.playerId}
-                    data-player={p.playerId}
+                    key={String(p.playerId)}
+                    data-player={String(p.playerId)}
                     className={!p.started && i > 0 ? 'match-sub' : undefined}
                   >
                     <th scope="row">
-                      <Link href={`/jugador/${String(p.playerId)}`} className="focus-ring hover:underline">
+                      <Link
+                        href={`/jugador/${encodeURIComponent(String(p.playerId))}`}
+                        className="focus-ring hover:underline"
+                      >
                         {p.shirt !== null ? <span className="text-muted">{p.shirt} </span> : null}
                         {p.name}
                       </Link>
@@ -399,7 +418,7 @@ export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) 
 
       <section aria-labelledby="equipo" className="grid gap-3">
         <h2 id="equipo" className="text-xl font-bold">
-          Boca en el partido contra su promedio
+          {teamName} en el partido contra su promedio
         </h2>
         <p className="text-sm text-muted">
           Valor del partido y promedio por partido de la temporada (los porcentajes, sobre el total). Verde: mejor que
@@ -437,12 +456,115 @@ export function MatchView({ data, pre }: { data: MatchPage; pre?: Prediction }) 
         </div>
       </section>
 
+      {data.sheet.length || data.positions || data.headToHead.length ? (
+        <div className="match-grid">
+          {data.sheet.length ? (
+            <section aria-labelledby="planilla" className="chart-card">
+              <h2 id="planilla" className="text-base font-bold">
+                Planilla
+              </h2>
+              <table className="data-table tabular">
+                <caption className="sr-only">
+                  Tarjetas, faltas y bajas de {teamName} y {match.opponent} en el partido
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">
+                      <span className="sr-only">Dato</span>
+                    </th>
+                    <th scope="col">{teamName}</th>
+                    <th scope="col">{match.opponent}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.sheet.map((l) => (
+                    <tr key={l.label}>
+                      <th scope="row">{l.label}</th>
+                      <td>{l.own ?? NOT_AVAILABLE}</td>
+                      <td>{l.rival ?? NOT_AVAILABLE}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          ) : null}
+          {data.positions ? (
+            <section aria-labelledby="tabla" className="chart-card">
+              <h2 id="tabla" className="text-base font-bold">
+                En la tabla hoy
+              </h2>
+              <table className="data-table tabular">
+                <caption className="text-left text-xs text-muted">
+                  {data.positions.table.replace(/ - (Tabla Anual|Relegation)$/i, '')}
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">#</th>
+                    <th scope="col">Equipo</th>
+                    <th scope="col" title="Partidos jugados">
+                      PJ
+                    </th>
+                    <th scope="col" title="Diferencia de gol">
+                      DG
+                    </th>
+                    <th scope="col" title="Puntos">
+                      Pts
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.positions.rows.map((r) => (
+                    <tr key={r.team_name} className={r.mine ? 'font-bold' : undefined}>
+                      <td>{r.rank ?? NOT_AVAILABLE}</td>
+                      <th scope="row" className="text-left">
+                        {r.team_name}
+                      </th>
+                      <td>{r.played ?? NOT_AVAILABLE}</td>
+                      <td>
+                        {r.goals_for !== null && r.goals_against !== null
+                          ? r.goals_for - r.goals_against
+                          : NOT_AVAILABLE}
+                      </td>
+                      <td>{r.points ?? NOT_AVAILABLE}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          ) : null}
+          {data.headToHead.length ? (
+            <section aria-labelledby="cruces" className="chart-card">
+              <h2 id="cruces" className="text-base font-bold">
+                Otros cruces
+              </h2>
+              <ul className="grid gap-1 text-sm">
+                {data.headToHead.map((c) => {
+                  const score = `${c.home} ${String(c.homeGoals ?? '–')}-${String(c.awayGoals ?? '–')} ${c.away}`;
+                  return (
+                    <li key={`${c.date}-${c.home}-${c.away}`}>
+                      <span className="tabular text-muted">{day(c.date)}</span> ·{' '}
+                      {c.id !== null && inSeason.has(c.id) ? (
+                        <Link href={matchHref(c.id)} className="focus-ring hover:underline">
+                          {score}
+                        </Link>
+                      ) : (
+                        score
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ) : null}
+        </div>
+      ) : null}
+
       {data.absences.length || data.situations.length ? (
         <div className="match-grid">
           {data.absences.length ? (
             <section aria-labelledby="bajas" className="chart-card">
               <h2 id="bajas" className="text-base font-bold">
-                Bajas de Boca
+                Bajas de {teamName}
               </h2>
               <ul className="grid gap-1 text-sm">
                 {data.absences.map((a) => (

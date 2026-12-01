@@ -2,29 +2,38 @@ import { StatsLab } from '@/components/stats/stats-lab';
 import { matchAnalyses } from '@/lib/models/analyses';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { z } from 'zod';
 
 import { MatchView } from '@/components/match/match-view';
 import { getMatchPage } from '@/lib/data/match';
 import { getPredictions } from '@/lib/data/models';
-import { CURRENT_TEAM } from '@/config/teams';
 import { ErrorNotice } from '@/components/error-notice';
+import { getSelectedTeam } from '@/lib/selected-team';
+import { ID_RE, toId } from '@/lib/team-cookie';
 
 export const metadata: Metadata = {
-  description: 'Un partido de Boca Juniors: marcador, goles, cara a cara, jugadores y estadísticas contra su promedio.',
+  description:
+    'Un partido del equipo elegido: marcador, goles, cara a cara, jugadores y estadísticas contra su promedio.',
 };
-
-// El id viene de la URL: se valida antes de usarlo (14.3).
-const paramsSchema = z.object({ id: z.coerce.number().int().positive().max(1_000_000_000) });
 
 interface PageProps {
   params: Promise<{ id: string }>;
 }
 
+/** Id de la URL (número en Boca, id de la fuente en el resto), validado antes de usarlo (14.3). */
+function idOf(raw: string) {
+  try {
+    const id = decodeURIComponent(raw);
+    return ID_RE.test(id) ? toId(id) : null;
+  } catch {
+    return null;
+  }
+}
+
 export default async function PartidoPage({ params }: PageProps) {
-  const parsed = paramsSchema.safeParse(await params);
-  if (!parsed.success) notFound();
-  const [page, predictions] = await Promise.all([getMatchPage(parsed.data.id), getPredictions(CURRENT_TEAM.slug)]);
+  const id = idOf((await params).id);
+  if (id === null) notFound();
+  const team = await getSelectedTeam();
+  const [page, predictions] = await Promise.all([getMatchPage(team, id), getPredictions(team)]);
   if (page === null) notFound();
   if (!page.ok) {
     return <ErrorNotice code={page.code} />;

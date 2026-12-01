@@ -265,10 +265,10 @@ export function StatDetailView({ detail, backHref, query }: { detail: StatDetail
             Último partido
           </h2>
           <p className="text-sm">
-            {fullDate(last.date)} · {last.home ? 'Boca vs' : 'Boca en cancha de'} {last.opponent} · {last.goalsFor}-
-            {last.goalsAgainst} ({last.competition}) ·{' '}
+            {fullDate(last.date)} · {detail.teamName} {last.home ? 'vs' : 'en cancha de'} {last.opponent} ·{' '}
+            {last.goalsFor}-{last.goalsAgainst} ({last.competition}) ·{' '}
             <Link
-              href={`/partido/${String(last.matchId)}`}
+              href={`/partido/${encodeURIComponent(String(last.matchId))}`}
               className="focus-ring font-semibold text-link hover:underline"
             >
               Ver el partido
@@ -372,7 +372,10 @@ export function StatDetailView({ detail, backHref, query }: { detail: StatDetail
                   return (
                     <tr key={p.matchId}>
                       <th scope="row">
-                        <Link href={`/partido/${String(p.matchId)}`} className="focus-ring hover:underline">
+                        <Link
+                          href={`/partido/${encodeURIComponent(String(p.matchId))}`}
+                          className="focus-ring hover:underline"
+                        >
                           {fullDate(p.date)}
                         </Link>
                       </th>

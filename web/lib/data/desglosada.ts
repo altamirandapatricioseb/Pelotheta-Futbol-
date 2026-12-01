@@ -12,46 +12,27 @@ import {
 import { getCatalog } from '@/lib/data/catalog';
 import { getPlayerPositions } from '@/lib/data/compare';
 import type { DataResult } from '@/lib/data/players';
-import { getPlayerMaster } from '@/lib/data/players';
-import { getLeagueClubs } from '@/lib/data/team';
+import { getClubPlayerData, getPlayerMaster } from '@/lib/data/players';
+import { getLeagueClubs, getTeamMatches } from '@/lib/data/team';
 import { playerValue, rankAndPercentile, type StatDef } from '@/lib/stats/catalog';
 import { leagueComparison } from '@/lib/stats/league';
+import { statDetail, type SeriesPoint, type StatWindow } from '@/lib/stats/team-detail';
+import type { SelectedTeam } from '@/lib/selected-team';
 import { createApiClient } from '@/lib/supabase/server';
+import type { Id } from '@/lib/team-cookie';
 
+export type { SeriesPoint, StatWindow };
 export type Entity = 'jugador' | 'equipo' | 'rival' | 'arbitro';
-
-export interface SeriesPoint {
-  matchId: number;
-  date: string;
-  competitionCode: string;
-  competition: string;
-  opponent: string;
-  home: boolean;
-  result: string;
-  goalsFor: number;
-  goalsAgainst: number;
-  value: number | null;
-}
-
-export interface StatWindow {
-  key: string;
-  label: string;
-  order: number;
-  n: number;
-  value: number | null;
-  total: number | null;
-  best: number | null;
-  worst: number | null;
-  delta: number | null;
-}
 
 export interface StatDetail {
   stat: StatDef;
   entity: Entity;
   entityName: string;
+  /** Equipo elegido (el de los partidos de la serie). */
+  teamName: string;
   series: SeriesPoint[];
   windows: StatWindow[];
-  /** Puesto y percentil en el plantel (jugador) o entre los 30 clubes (equipo). */
+  /** Puesto y percentil en el plantel (jugador) o entre los clubes de la liga (equipo). */
   standing: { rank: number; of: number; percentile: number; group: string } | null;
   /** Referencias para las barras comparadas: plantel y posición, o promedio de la liga. */
   references: { label: string; value: number }[];
@@ -73,11 +54,59 @@ export interface DetailReferences {
   mode: AverageMode;
 }
 
-/** Todo lo que muestra la página de una estadística desglosada (9.8). */
+type Serie = { series: SeriesPoint[]; windows: StatWindow[] };
+
+/** Boca: las funciones `api.stat_series` y `api.stat_windows` de Supabase (ids numéricos). */
+async function supabaseSeries(statId: string, entity: Entity, id: number | null): Promise<DataResult<Serie>> {
+  const api = createApiClient();
+  const args = { p_stat: statId, p_entity: entity, p_id: id };
+  // Columnas explícitas: piden la versión nueva de las funciones sin esperar la caché.
+  const [series, windows] = await Promise.all([
+    api
+      .rpc('stat_series', args)
+      .select(
+        'match_id, match_date, competition_code, competition_name, opponent, home, result, goals_for, goals_against, minutes, num, den, value',
+      ),
+    api.rpc('stat_windows', args).select('window_key, label, sort_order, n, value, total, best, worst, season, delta'),
+  ]);
+  if (series.error) return fail(series.error.message);
+  if (windows.error) return fail(windows.error.message);
+  return {
+    ok: true,
+    data: {
+      series: series.data.map((r) => ({
+        matchId: r.match_id,
+        date: r.match_date,
+        competitionCode: r.competition_code,
+        competition: r.competition_name,
+        opponent: r.opponent,
+        home: r.home,
+        result: r.result,
+        goalsFor: r.goals_for,
+        goalsAgainst: r.goals_against,
+        value: r.value,
+      })),
+      windows: windows.data.map((w) => ({
+        key: w.window_key,
+        label: w.label,
+        order: w.sort_order,
+        n: w.n,
+        value: w.value,
+        total: w.total,
+        best: w.best,
+        worst: w.worst,
+        delta: w.delta,
+      })),
+    },
+  };
+}
+
+/** Todo lo que muestra la página de una estadística desglosada (9.8), para el equipo elegido. */
 export async function getStatDetail(
+  team: SelectedTeam,
   statId: string,
   entity: Entity,
-  id: number | null,
+  id: Id | null,
   chosen: DetailReferences | null = null,
 ): Promise<DataResult<StatDetail> | null> {
   try {
@@ -85,33 +114,46 @@ export async function getStatDetail(
     if (!catalog.ok) return catalog;
     const stat = catalog.data.find((s) => s.id === statId);
     if (!stat) return null;
-    const api = createApiClient();
-    const args = { p_stat: statId, p_entity: entity, p_id: id };
-    // Columnas explícitas: piden la versión nueva de las funciones sin esperar la caché.
-    const [series, windows] = await Promise.all([
-      api
-        .rpc('stat_series', args)
-        .select(
-          'match_id, match_date, competition_code, competition_name, opponent, home, result, goals_for, goals_against, minutes, num, den, value',
-        ),
-      api
-        .rpc('stat_windows', args)
-        .select('window_key, label, sort_order, n, value, total, best, worst, season, delta'),
-    ]);
-    if (series.error) return fail(series.error.message);
-    if (windows.error) return fail(windows.error.message);
 
-    let entityName = 'Boca Juniors';
+    // Boca: Supabase. El resto, del archivo abierto: equipo, rival y árbitro con los partidos del club;
+    // el jugador, con sus filas por partido cruzadas por fecha con esos partidos.
+    const byId = new Map(catalog.data.map((s) => [s.id, s]));
+    let serie: DataResult<Serie>;
+    if (team.isBoca) {
+      if (typeof id === 'string') return null;
+      serie = await supabaseSeries(statId, entity, id);
+    } else if (entity === 'jugador') {
+      const data = await getClubPlayerData(team);
+      const byDate = new Map((data?.matches ?? []).map((m) => [m.date, m]));
+      const rows = (data?.lines ?? []).flatMap((l) => {
+        const m = String(l.playerId) === String(id) && l.date !== null ? byDate.get(l.date) : undefined;
+        return m ? [{ ...m, stats: l.stats }] : [];
+      });
+      serie = { ok: true, data: statDetail(rows, stat, byId) };
+    } else {
+      const matches = await getTeamMatches(team);
+      if (!matches.ok) return matches;
+      const wanted = String(id);
+      const rows = matches.data.filter((m) =>
+        entity === 'rival' ? m.opponent === wanted : entity === 'arbitro' ? m.referee === wanted : true,
+      );
+      if (entity !== 'equipo' && rows.length === 0) return null;
+      serie = { ok: true, data: statDetail(rows, stat, byId) };
+    }
+    if (!serie.ok) return serie;
+    const { series, windows } = serie.data;
+
+    let entityName = team.name;
     let standing: StatDetail['standing'] = null;
     const references: StatDetail['references'] = [];
     const matchReferences: StatDetail['matchReferences'] = [];
     if (entity === 'jugador') {
       const [players, positions] = await Promise.all([
-        getPlayerMaster('todas'),
-        chosen ? getPlayerPositions() : Promise.resolve(null),
+        getPlayerMaster(team, 'todas'),
+        chosen ? getPlayerPositions(team) : Promise.resolve(null),
       ]);
       if (players.ok) {
-        const me = players.data.find((p) => p.playerId === id);
+        const me = players.data.find((p) => String(p.playerId) === String(id));
         entityName = me?.name ?? 'Jugador';
         const valueOf = (p: (typeof players.data)[number]) => {
           const v = playerValue(p, stat, stat.per90);
@@ -148,18 +190,26 @@ export async function getStatDetail(
         if (mine !== null) references.unshift({ label: entityName, value: mine });
       }
     } else {
-      if (entity === 'rival') entityName = `Boca contra ${series.data[0]?.opponent ?? 'el rival'}`;
-      if (entity === 'arbitro') entityName = 'Boca con el árbitro elegido';
-      const clubs = await getLeagueClubs();
-      const cmp = clubs.ok ? leagueComparison(stat.id, stat.higherIsBetter, clubs.data) : null;
-      if (cmp) {
+      if (entity === 'rival') entityName = `${team.name} contra ${series[0]?.opponent ?? 'el rival'}`;
+      if (entity === 'arbitro') {
+        entityName = typeof id === 'string' ? `${team.name} con ${id}` : `${team.name} con el árbitro elegido`;
+      }
+      const clubs = await getLeagueClubs(team);
+      const cmp = clubs.ok ? leagueComparison(stat.id, stat.higherIsBetter, clubs.data, team.name) : null;
+      if (clubs.ok && cmp) {
         references.push({ label: 'Promedio de la liga', value: cmp.average });
-        if (cmp.bocaPercentile !== null) {
-          standing = { rank: 0, of: 30, percentile: cmp.bocaPercentile, group: 'entre los 30 clubes de la liga' };
+        if (cmp.teamPercentile !== null) {
+          const of = clubs.data.length;
+          standing = {
+            rank: 0,
+            of,
+            percentile: cmp.teamPercentile,
+            group: `entre los ${String(of)} clubes de la liga`,
+          };
         }
       }
-      const season = windows.data.find((w) => w.window_key === 'temporada')?.value ?? null;
-      if (season !== null) references.unshift({ label: 'Boca (todas las competiciones)', value: season });
+      const season = windows.find((w) => w.key === 'temporada')?.value ?? null;
+      if (season !== null) references.unshift({ label: `${team.name} (todas las competiciones)`, value: season });
     }
 
     return {
@@ -168,29 +218,9 @@ export async function getStatDetail(
         stat,
         entity,
         entityName,
-        series: series.data.map((r) => ({
-          matchId: r.match_id,
-          date: r.match_date,
-          competitionCode: r.competition_code,
-          competition: r.competition_name,
-          opponent: r.opponent,
-          home: r.home,
-          result: r.result,
-          goalsFor: r.goals_for,
-          goalsAgainst: r.goals_against,
-          value: r.value,
-        })),
-        windows: windows.data.map((w) => ({
-          key: w.window_key,
-          label: w.label,
-          order: w.sort_order,
-          n: w.n,
-          value: w.value,
-          total: w.total,
-          best: w.best,
-          worst: w.worst,
-          delta: w.delta,
-        })),
+        teamName: team.name,
+        series,
+        windows,
         standing,
         references,
         matchReferences,

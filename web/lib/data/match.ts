@@ -1,20 +1,36 @@
 import 'server-only';
 
+import { loadClub, type ArchiveResultRow, type ClubArchive } from '@/lib/data/archive/team';
 import { getCatalog } from '@/lib/data/catalog';
-import type { DataResult } from '@/lib/data/players';
+import { getClubPlayerData, type DataResult } from '@/lib/data/players';
 import { getTeamMatches } from '@/lib/data/team';
-import { matchGoals, neighbors, type Goal } from '@/lib/match/match';
+import {
+  crossMatches,
+  matchGoals,
+  neighbors,
+  sheetLines,
+  tablePositions,
+  type CrossMatch,
+  type Goal,
+  type SheetLine,
+} from '@/lib/match/match';
 import type { StatDef, TeamMatchRow } from '@/lib/stats/catalog';
+import { goalMinutes } from '@/lib/stats/team-rows';
+import type { StandingRowView } from '@/lib/stats/team-standings';
+import type { SelectedTeam } from '@/lib/selected-team';
 import { createApiClient } from '@/lib/supabase/server';
+import type { Id } from '@/lib/team-cookie';
 
 const PAGE = 1000;
+const DAY_MS = 86_400_000;
 
 function fail(cause: unknown): { ok: false; code: 'PEL-DB-001'; detail: string } {
   return { ok: false, code: 'PEL-DB-001', detail: cause instanceof Error ? cause.message : String(cause) };
 }
 
 export interface LineupPlayer {
-  playerId: number;
+  /** Número en Boca; en el resto, el mismo id que su ficha (Bzzoiro, ScoutingStats o la clave de Promiedos). */
+  playerId: Id;
   name: string;
   position: string | null;
   shirt: number | null;
@@ -36,6 +52,8 @@ export interface MatchShot {
 }
 
 export interface MatchPage {
+  /** Equipo elegido: el partido se cuenta desde su lado. */
+  teamName: string;
   match: TeamMatchRow;
   round: string | null;
   kickoff: string | null;
@@ -53,17 +71,59 @@ export interface MatchPage {
   /** DT de cada equipo y capacidad del estadio (ELNINE). */
   context: { bocaCoach: string | null; rivalCoach: string | null; capacity: number | null } | null;
   situations: { cardId: string; title: string; param: string }[];
-  prev: { id: number; label: string } | null;
-  next: { id: number; label: string } | null;
+  prev: { id: Id; label: string } | null;
+  next: { id: Id; label: string } | null;
+  /** Del archivo abierto, cuando lo tiene (cualquier club, Boca incluido): planilla de los dos. */
+  sheet: SheetLine[];
+  /** Puesto de los dos en la tabla de la liga del club. */
+  positions: { table: string; rows: StandingRowView[] } | null;
+  /** Otros partidos entre los dos en el archivo abierto. */
+  headToHead: CrossMatch[];
 }
 
-/** Todo lo de un partido de Boca. null si el partido no existe o no se jugó. */
-export async function getMatchPage(matchId: number): Promise<DataResult<MatchPage> | null> {
+type Extras = Pick<MatchPage, 'sheet' | 'positions' | 'headToHead'>;
+const NO_EXTRAS: Extras = { sheet: [], positions: null, headToHead: [] };
+
+/** Planilla, puesto en la tabla y cruces de un partido del club en `league_result`. */
+function extrasOf(club: ClubArchive, result: ArchiveResultRow, linkable: boolean): Extras {
+  const home = club.isMine(result.home_team);
+  return {
+    sheet: sheetLines(result, home),
+    positions: tablePositions(club.standings, home ? result.away_team : result.home_team),
+    headToHead: crossMatches(
+      club.results.map((r) => r.row),
+      result,
+      linkable,
+    ),
+  };
+}
+
+/** Boca en el archivo abierto: el partido de la Liga Profesional o de copa del mismo día (±1 por la zona horaria). */
+async function bocaExtras(team: SelectedTeam, date: string): Promise<Extras> {
+  try {
+    const club = await loadClub(team.uid);
+    if (!club) return NO_EXTRAS;
+    const day = Date.parse(date);
+    const found = club.results
+      .map((r) => r.row)
+      .filter((r) => club.isMine(r.home_team) || club.isMine(r.away_team))
+      .find((r) => Math.abs(Date.parse(r.match_date) - day) <= DAY_MS);
+    // Los ids del archivo no son los de Supabase: los cruces de Boca van sin enlace.
+    return found ? extrasOf(club, found, false) : NO_EXTRAS;
+  } catch {
+    return NO_EXTRAS; // el archivo caído no tapa la ficha de Boca
+  }
+}
+
+/** Todo lo de un partido del equipo elegido. null si el partido no existe o no se jugó. */
+export async function getMatchPage(team: SelectedTeam, matchId: Id): Promise<DataResult<MatchPage> | null> {
+  if (!team.isBoca) return clubMatchPage(team, String(matchId));
+  if (typeof matchId !== 'number') return null;
   try {
     const api = createApiClient();
     const [teams, teamCatalog, playerCatalog, head, lineup, shots, momentum, formation, absences, weather, situ, ctx] =
       await Promise.all([
-        getTeamMatches(),
+        getTeamMatches(team),
         getCatalog('team'),
         getCatalog('player'),
         api
@@ -99,6 +159,7 @@ export async function getMatchPage(matchId: number): Promise<DataResult<MatchPag
     }
     const match = teams.data.find((m) => m.matchId === matchId);
     if (!match || !head.data) return null;
+    const extras = bocaExtras(team, match.date);
 
     // Valores base de los jugadores en el partido, de a 1000 filas (el tope de la Data API).
     const keys = new Map<number, Record<string, number>>();
@@ -130,7 +191,7 @@ export async function getMatchPage(matchId: number): Promise<DataResult<MatchPag
 
     const order = teams.data.map((m, i) => ({ matchId: m.matchId, kickoff: String(i).padStart(4, '0') }));
     const around = neighbors(order, matchId);
-    const label = (id: number | null) => {
+    const label = (id: Id | null) => {
       const m = teams.data.find((x) => x.matchId === id);
       return m ? { id: m.matchId, label: `${m.home ? 'vs' : 'en'} ${m.opponent}` } : null;
     };
@@ -142,6 +203,7 @@ export async function getMatchPage(matchId: number): Promise<DataResult<MatchPag
     return {
       ok: true,
       data: {
+        teamName: team.name,
         match,
         round: head.data.round_label,
         kickoff: head.data.kickoff_at,
@@ -216,9 +278,90 @@ export async function getMatchPage(matchId: number): Promise<DataResult<MatchPag
           ),
         prev: label(around.prev),
         next: label(around.next),
+        ...(await extras),
       },
     };
   } catch (cause) {
     return fail(cause);
+  }
+}
+
+/**
+ * Un partido de otro club desde el archivo abierto (id de la fuente): marcador y estadísticas de
+ * `league_team_match` o `league_result`, goles por minuto sin goleador, los jugadores del club ese día
+ * (crudo privado si hay token, si no la planilla de Promiedos) y lo que la fuente no da (remates, momentum, formación, clima) vacío.
+ */
+async function clubMatchPage(team: SelectedTeam, id: string): Promise<DataResult<MatchPage> | null> {
+  try {
+    const [club, teamCatalog, playerCatalog, players] = await Promise.all([
+      loadClub(team.uid),
+      getCatalog('team'),
+      getCatalog('player'),
+      // Sin jugadores la ficha igual sale: la tabla de jugadores queda vacía.
+      getClubPlayerData(team).catch(() => null),
+    ]);
+    if (!teamCatalog.ok) return teamCatalog;
+    if (!playerCatalog.ok) return playerCatalog;
+    const match = club?.matches.find((m) => m.matchId === id);
+    if (!club || !match) return null;
+    const result = club.results.find((r) => r.row.ext_id === id)?.row ?? null;
+    const stage = club.teamMatches.find((t) => t.row.ext_id === id)?.row.stage ?? result?.stage ?? null;
+    const goals: Goal[] = result
+      ? [
+          ...goalMinutes(result.home_goal_minutes).map((minute) => ({ minute, home: true })),
+          ...goalMinutes(result.away_goal_minutes).map((minute) => ({ minute, home: false })),
+        ]
+          .toSorted((a, b) => a.minute - b.minute)
+          .map((g) => ({ minute: g.minute, player: null, boca: g.home === match.home, penalty: false }))
+      : [];
+    const order = club.matches.map((m, i) => ({ matchId: m.matchId, kickoff: String(i).padStart(4, '0') }));
+    const around = neighbors(order, id);
+    const label = (other: string | null) => {
+      const m = club.matches.find((x) => x.matchId === other);
+      return m ? { id: m.matchId, label: `${m.home ? 'vs' : 'en'} ${m.opponent}` } : null;
+    };
+    return {
+      ok: true,
+      data: {
+        teamName: team.name,
+        match,
+        round: stage,
+        kickoff: null,
+        penalties: null,
+        season: club.matches,
+        teamCatalog: teamCatalog.data,
+        playerCatalog: playerCatalog.data,
+        // Los que jugaron (titulares o que entraron), con las mismas filas e ids que la ficha del jugador.
+        lineup: (players?.lines ?? []).flatMap((l): LineupPlayer[] =>
+          l.date === match.date && (l.started === true || (l.stats.minutes ?? 0) > 0)
+            ? [
+                {
+                  playerId: l.playerId,
+                  name: l.name,
+                  position: l.position,
+                  shirt: null,
+                  started: l.started === true,
+                  minuteIn: null,
+                  minuteOut: null,
+                  keys: l.stats,
+                },
+              ]
+            : [],
+        ),
+        goals,
+        shots: [],
+        momentum: [],
+        formation: null,
+        absences: [],
+        weather: null,
+        context: null,
+        situations: [],
+        prev: label(around.prev),
+        next: label(around.next),
+        ...(result ? extrasOf(club, result, true) : NO_EXTRAS),
+      },
+    };
+  } catch (cause) {
+    return { ok: false, code: 'PEL-ARC-001', detail: cause instanceof Error ? cause.message : String(cause) };
   }
 }

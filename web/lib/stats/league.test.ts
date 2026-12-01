@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { leagueComparison, type ClubRow } from './league';
+import { clubRowsFromMatches, leagueComparison, type ClubRow } from './league';
 
 const clubs: ClubRow[] = [
   { team: 'Boca Juniors', stats: { goals_for: 1.5, goals_against: 0.8, clean_sheets: 14, games: 31 } },
@@ -9,22 +9,45 @@ const clubs: ClubRow[] = [
 ];
 
 describe('leagueComparison', () => {
-  it('promedio de la liga por partido y percentil de Boca', () => {
-    const goals = leagueComparison('eq_goles_favor', true, clubs);
+  it('promedio de la liga por partido y percentil del equipo elegido', () => {
+    const goals = leagueComparison('eq_goles_favor', true, clubs, 'Boca Juniors');
     expect(goals?.average).toBeCloseTo((1.5 + 1.4 + 0.5) / 3);
-    expect(goals?.bocaPercentile).toBe(100);
+    expect(goals?.teamPercentile).toBe(100);
+    expect(leagueComparison('eq_goles_favor', true, clubs, 'River Plate')?.teamPercentile).toBe(50);
   });
 
   it('si más bajo es mejor, el percentil se invierte', () => {
-    expect(leagueComparison('eq_goles_contra', false, clubs)?.bocaPercentile).toBe(100);
+    expect(leagueComparison('eq_goles_contra', false, clubs, 'Boca Juniors')?.teamPercentile).toBe(100);
   });
 
   it('las que la fuente da como total se pasan a porcentaje de partidos', () => {
-    const cs = leagueComparison('eq_pct_vallas', true, clubs);
+    const cs = leagueComparison('eq_pct_vallas', true, clubs, 'Boca Juniors');
     expect(cs?.average).toBeCloseTo(((14 / 31 + 12 / 31 + 5 / 30) / 3) * 100);
   });
 
-  it('sin equivalente en la liga, no hay comparación', () => {
-    expect(leagueComparison('eq_dominio', true, clubs)).toBeNull();
+  it('sin equivalente en la liga, no hay comparación; un equipo fuera de la liga no tiene percentil', () => {
+    expect(leagueComparison('eq_dominio', true, clubs, 'Boca Juniors')).toBeNull();
+    expect(leagueComparison('eq_goles_favor', true, clubs, 'Flamengo')?.teamPercentile).toBeNull();
+  });
+});
+
+describe('clubRowsFromMatches', () => {
+  it('promedia por partido con dato, suma los totales y cuenta los partidos', () => {
+    const rows = clubRowsFromMatches([
+      { team: 'A', stats: { goals_for: 2, goals_against: 0, clean_sheets: 1, red_cards: 1, shots_total: 10 } },
+      { team: 'A', stats: { goals_for: 1, goals_against: 1, clean_sheets: 0, red_cards: 0 } },
+      { team: 'B', stats: { goals_for: 0, goals_against: 2, clean_sheets: 0 } },
+    ]);
+    const a = rows.find((r) => r.team === 'A')?.stats;
+    expect(a).toEqual({
+      games: 2,
+      goals_for: 1.5,
+      goals_against: 0.5,
+      shots_for: 10,
+      clean_sheets: 1,
+      red_cards_total: 1,
+    });
+    expect(leagueComparison('eq_pct_vallas', true, rows, 'A')?.average).toBeCloseTo((50 + 0) / 2);
+    expect(rows.find((r) => r.team === 'B')?.stats.red_cards_total).toBeUndefined();
   });
 });

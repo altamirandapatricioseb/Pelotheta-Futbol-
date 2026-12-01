@@ -2,7 +2,18 @@ import { describe, expect, it } from 'vitest';
 
 import type { StatDef, TeamMatchRow } from '@/lib/stats/catalog';
 
-import { matchGoals, neighbors, playerMatchValue, teamVsSeason } from './match';
+import type { ResultLike } from '@/lib/stats/team-rows';
+import type { TeamStanding } from '@/lib/stats/team-standings';
+
+import {
+  crossMatches,
+  matchGoals,
+  neighbors,
+  playerMatchValue,
+  sheetLines,
+  tablePositions,
+  teamVsSeason,
+} from './match';
 
 function stat(id: string, over: Partial<StatDef> = {}): StatDef {
   return {
@@ -109,5 +120,63 @@ describe('estadística de un jugador en el partido', () => {
     expect(playerMatchValue(keys, goles, byId)).toBe(1);
     expect(playerMatchValue(keys, pct, byId)).toBe(75);
     expect(playerMatchValue({}, goles, byId)).toBeNull();
+  });
+});
+
+const result = (over: Partial<ResultLike>): ResultLike => ({
+  ext_id: 'x',
+  stage: null,
+  match_date: '2026-03-01',
+  home_team: 'Club',
+  away_team: 'Rival',
+  home_goals: 1,
+  away_goals: 0,
+  ...over,
+});
+
+describe('lo del archivo abierto en la ficha', () => {
+  it('la planilla desde el equipo elegido, solo con lo que trae la fuente', () => {
+    const r = result({ yellow_home: 2, yellow_away: 4, fouls_home: 10, fouls_away: null, injured_home: null });
+    expect(sheetLines(r, false)).toEqual([
+      { label: 'Amarillas', own: 4, rival: 2 },
+      { label: 'Faltas', own: null, rival: 10 },
+    ]);
+  });
+
+  it('los otros cruces entre los dos, del más nuevo al más viejo, con enlace si se pide', () => {
+    const match = result({ ext_id: 'm' });
+    const all = [
+      match,
+      result({ ext_id: 'a', match_date: '2026-01-01', home_team: 'rival', away_team: 'Club' }),
+      result({ ext_id: 'b', match_date: '2026-02-01' }),
+      result({ ext_id: 'c', home_team: 'Club', away_team: 'Otro' }),
+    ];
+    expect(crossMatches(all, match, true).map((c) => c.id)).toEqual(['b', 'a']);
+    expect(crossMatches(all, match, false).map((c) => c.id)).toEqual([null, null]);
+  });
+
+  it('el puesto de los dos en la primera tabla donde están, sin Promedios', () => {
+    const r = (team: string, rank: number, mine = false) => ({
+      table_name: '',
+      rank,
+      team_name: team,
+      played: 1,
+      won: 1,
+      drawn: 0,
+      lost: 0,
+      goals_for: 1,
+      goals_against: 0,
+      points: 3,
+      average: null,
+      mine,
+    });
+    const tables: TeamStanding[] = [
+      { name: 'Promedios', annual: false, rows: [r('Club', 1, true), r('Rival', 2)] },
+      { name: 'Anual', annual: true, rows: [r('Club', 1, true), r('Otro', 2)] },
+      { name: 'Zona A', annual: false, rows: [r('Rival', 1), r('Club', 2, true), r('Otro', 3)] },
+    ];
+    expect(tablePositions(tables, 'rival')).toMatchObject({ table: 'Zona A', rows: [{ rank: 1 }, { rank: 2 }] });
+    expect(tablePositions(tables, 'De copa')).toMatchObject({ table: 'Anual', rows: [{ team_name: 'Club' }] });
+    expect(tablePositions([], 'Rival')).toBeNull();
   });
 });

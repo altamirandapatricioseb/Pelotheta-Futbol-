@@ -38,7 +38,9 @@ interface TeamTableProps {
   clubs: ClubRow[];
   initialSet: string | null;
   initialView: TeamView;
-  /** Ruta de la página de cada partido (otro club: `/club/<uid>/partido/`). */
+  /** Nombre del equipo elegido, para los textos del panel y la fila contra la liga. */
+  teamName: string;
+  /** Ruta de la página de cada partido. */
   matchBase?: string;
 }
 
@@ -57,6 +59,7 @@ export function TeamTableView({
   clubs,
   initialSet,
   initialView,
+  teamName,
   matchBase = '/partido/',
 }: TeamTableProps) {
   const byId = useMemo(() => new Map(catalog.map((s) => [s.id, s])), [catalog]);
@@ -185,7 +188,7 @@ export function TeamTableView({
   const last5Avg = shown ? aggregateTeam(last5.rows, shown, byId, { perMatch: true }) : null;
   const single = current?.rows.length === 1 ? current.rows[0] : undefined;
   // Mejor o peor fila de la tabla (partido, rival, mes o competición) para la estadística, y
-  // mejor o peor de los 30 clubes de la liga para el promedio de la temporada.
+  // mejor o peor de los clubes de la liga para el promedio de la temporada.
   const panelExtreme =
     shown && typeof panelValue === 'number'
       ? extremeOf(
@@ -194,8 +197,8 @@ export function TeamTableView({
           shown.higherIsBetter,
         )
       : null;
-  const league = shown ? leagueComparison(shown.id, shown.higherIsBetter, clubs) : null;
-  const leagueExtreme = league?.bocaPercentile === 100 ? 'best' : league?.bocaPercentile === 0 ? 'worst' : null;
+  const league = shown ? leagueComparison(shown.id, shown.higherIsBetter, clubs, teamName) : null;
+  const leagueExtreme = league?.teamPercentile === 100 ? 'best' : league?.teamPercentile === 0 ? 'worst' : null;
   const rowName = (
     { partido: 'partido', rival: 'rival', mes: 'mes', competicion: 'competición', acumulada: 'fila' } as const
   )[view];
@@ -211,7 +214,7 @@ export function TeamTableView({
                 {previewKey !== null && previewKey !== selectedKey ? ' · vista previa' : ''}
               </p>
               <h2 className="text-2xl font-extrabold tracking-tight">
-                {single ? `${single.home ? 'Boca vs' : 'Boca en cancha de'} ${single.opponent}` : current.label}
+                {single ? `${teamName} ${single.home ? 'vs' : 'en cancha de'} ${single.opponent}` : current.label}
               </h2>
               {single ? (
                 <>
@@ -234,7 +237,7 @@ export function TeamTableView({
                     </div>
                   </dl>
                   <Link
-                    href={`${matchBase}${String(single.matchId)}`}
+                    href={`${matchBase}${encodeURIComponent(String(single.matchId))}`}
                     className="focus-ring text-sm font-semibold text-link hover:underline"
                   >
                     Ver la página del partido
@@ -299,8 +302,8 @@ export function TeamTableView({
                 {leagueExtreme ? (
                   <p className={`rank-flag ${leagueExtreme === 'best' ? 'value-best' : 'value-worst'}`}>
                     {leagueExtreme === 'best'
-                      ? 'En la liga: el mejor de los 30 clubes'
-                      : 'En la liga: el peor de los 30 clubes'}
+                      ? `En la liga: el mejor de los ${String(clubs.length)} clubes`
+                      : `En la liga: el peor de los ${String(clubs.length)} clubes`}
                   </p>
                 ) : null}
               </div>
@@ -386,6 +389,7 @@ export function TeamTableView({
           selectedId={column?.id ?? null}
           onSelect={setStatId}
           clubs={clubs}
+          teamName={teamName}
         />
       ) : (
         <div className="data-table-wrap">
@@ -410,7 +414,7 @@ export function TeamTableView({
               // Doble clic en el nombre del partido: su página; en una celda: la estadística desglosada (9.8).
               const match = (e.target as HTMLElement).closest<HTMLElement>('th[data-match]')?.dataset.match;
               if (match) {
-                router.push(`/partido/${match}`);
+                router.push(`${matchBase}${encodeURIComponent(match)}`);
                 return;
               }
               const stat = (e.target as HTMLElement).closest<HTMLElement>('td[data-stat]')?.dataset.stat;
@@ -569,23 +573,25 @@ export function TeamTableView({
                   ))}
                 </tr>
               ))}
-              {/* Liga Profesional de la temporada: promedio por partido de los 30 clubes y puesto de Boca. */}
+              {/* Liga del equipo en la temporada: promedio por partido de sus clubes y percentil del equipo. */}
               <tr>
                 <td>Promedio de la liga</td>
                 <td />
                 {columns.map((c) => {
-                  const cmp = leagueComparison(c.id, c.higherIsBetter, clubs);
+                  const cmp = leagueComparison(c.id, c.higherIsBetter, clubs, teamName);
                   return <td key={c.id}>{cmp ? formatStat(cmp.average, c, true) : ''}</td>;
                 })}
               </tr>
               <tr>
-                <td title="Percentil de Boca entre los 30 clubes de la liga (100 = el mejor)">
-                  Boca vs liga (percentil)
+                <td
+                  title={`Percentil de ${teamName} entre los ${String(clubs.length)} clubes de la liga (100 = el mejor)`}
+                >
+                  {teamName} vs liga (percentil)
                 </td>
                 <td />
                 {columns.map((c) => {
-                  const cmp = leagueComparison(c.id, c.higherIsBetter, clubs);
-                  return <td key={c.id}>{cmp?.bocaPercentile ?? ''}</td>;
+                  const cmp = leagueComparison(c.id, c.higherIsBetter, clubs, teamName);
+                  return <td key={c.id}>{cmp?.teamPercentile ?? ''}</td>;
                 })}
               </tr>
             </tfoot>

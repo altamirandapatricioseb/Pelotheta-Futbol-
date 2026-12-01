@@ -7,12 +7,15 @@ import { StatDetailView } from '@/components/stats/stat-detail';
 import { parseRefs, refsToParam } from '@/lib/compare/compare';
 import { getStatDetail } from '@/lib/data/desglosada';
 import { ErrorNotice } from '@/components/error-notice';
+import { getSelectedTeam } from '@/lib/selected-team';
+import { ID_RE, toId } from '@/lib/team-cookie';
 
 // Los parámetros de la URL vienen de afuera: se validan contra listas cerradas (14.3).
 const paramsSchema = z.object({ stat: z.string().regex(/^[a-z][a-z0-9_]{0,60}$/) });
 const searchSchema = z.object({
   entidad: z.enum(['jugador', 'equipo', 'rival', 'arbitro']).catch('equipo'),
-  id: z.coerce.number().int().positive().optional().catch(undefined),
+  // Número en Boca; id de la fuente o nombre (rival, árbitro, jugador de otro club) en el resto.
+  id: z.string().regex(ID_RE).transform(toId).optional().catch(undefined),
   // Desde Comparar (9.7): referencias elegidas, mínimo de minutos, promedio y la vuelta.
   ref: z
     .string()
@@ -52,20 +55,22 @@ export default async function Page({ params, searchParams }: PageProps) {
     search.entidad === 'jugador' && search.ref
       ? { refs: parseRefs(search.ref), minMinutes: search.min, mode: search.prom }
       : null;
-  const detail = await getStatDetail(parsed.data.stat, search.entidad, search.id ?? null, chosen);
+  const team = await getSelectedTeam();
+  const detail = await getStatDetail(team, parsed.data.stat, search.entidad, search.id ?? null, chosen);
   if (detail === null) notFound();
   if (!detail.ok) {
     return <ErrorNotice code={detail.code} />;
   }
+  const id = search.id === undefined ? null : encodeURIComponent(String(search.id));
   // Las relacionadas conservan las referencias y la vuelta a Comparar.
   const fromCompare = chosen
     ? `&ref=${refsToParam(chosen.refs)}&min=${String(chosen.minMinutes)}&prom=${chosen.mode}${search.volver ? `&volver=${encodeURIComponent(search.volver)}` : ''}`
     : '';
-  const query = `?entidad=${search.entidad}${search.id !== undefined ? `&id=${String(search.id)}` : ''}${fromCompare}`;
+  const query = `?entidad=${search.entidad}${id !== null ? `&id=${id}` : ''}${fromCompare}`;
   const backHref =
     search.volver ??
     (search.entidad === 'jugador'
-      ? `/jugadores?jugador=${String(search.id)}&estadistica=${parsed.data.stat}`
+      ? `/jugadores?jugador=${id ?? ''}&estadistica=${parsed.data.stat}`
       : `/equipo?estadistica=${parsed.data.stat}`);
   return (
     <div className="grid gap-10">

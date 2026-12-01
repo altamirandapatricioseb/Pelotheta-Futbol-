@@ -1,7 +1,8 @@
-// Boca frente a la liga (9.5): filas «Promedio de la liga» y «Boca vs liga (percentil)».
-// La fuente (StrikerAPI, `club_season_stat`) da promedios por partido de los 30 clubes de la Liga
-// Profesional, salvo vallas invictas, partidos sin marcar y rojas, que vienen como totales y se
-// pasan a porcentaje o a promedio con los partidos jugados.
+// El equipo frente a su liga (9.5): filas «Promedio de la liga» y «<equipo> vs liga (percentil)».
+// Boca: StrikerAPI (`club_season_stat`) da promedios por partido de los 30 clubes de la Liga Profesional.
+// El resto: los mismos promedios armados con los partidos de toda su liga del archivo abierto
+// (`clubRowsFromMatches`). Vallas invictas, partidos sin marcar y rojas van como totales y se pasan a
+// porcentaje o a promedio con los partidos jugados.
 
 import { rankAndPercentile } from './catalog';
 
@@ -35,8 +36,6 @@ const LEAGUE_KEYS: Record<string, Rule> = {
   eq_rojas: { key: 'red_cards_total', perGames: 'avg' },
 };
 
-const BOCA = 'boca juniors';
-
 function value(row: ClubRow, rule: Rule): number | null {
   const raw = row.stats[rule.key];
   if (raw === undefined) return null;
@@ -46,20 +45,71 @@ function value(row: ClubRow, rule: Rule): number | null {
   return rule.perGames === 'pct' ? (raw / games) * 100 : raw / games;
 }
 
-/** Promedio por partido de la liga y percentil de Boca entre los clubes; null si no hay dato. */
+/** Promedio por partido de la liga y percentil del equipo entre los clubes; null si no hay dato. */
 export function leagueComparison(
   statId: string,
   higherIsBetter: boolean,
   clubs: readonly ClubRow[],
-): { average: number; bocaPercentile: number | null } | null {
+  teamName: string,
+): { average: number; teamPercentile: number | null } | null {
   const rule = LEAGUE_KEYS[statId];
   if (!rule) return null;
   const values = clubs.map((c) => value(c, rule)).filter((v): v is number => v !== null);
   if (values.length === 0) return null;
-  const boca = clubs.find((c) => c.team.toLocaleLowerCase('es-AR') === BOCA);
-  const bocaValue = boca ? value(boca, rule) : null;
+  const wanted = teamName.toLocaleLowerCase('es-AR');
+  const own = clubs.find((c) => c.team.toLocaleLowerCase('es-AR') === wanted);
+  const ownValue = own ? value(own, rule) : null;
   return {
     average: values.reduce((a, b) => a + b, 0) / values.length,
-    bocaPercentile: bocaValue === null ? null : rankAndPercentile(values, bocaValue, higherIsBetter).percentile,
+    teamPercentile: ownValue === null ? null : rankAndPercentile(values, ownValue, higherIsBetter).percentile,
   };
+}
+
+// Clave por partido (`league_team_match`, la misma de Boca) -> clave de la tabla de la liga.
+const AVERAGED: Record<string, string> = {
+  goals_for: 'goals_for',
+  goals_against: 'goals_against',
+  shots_total: 'shots_for',
+  shots_total_against: 'shots_against',
+  shots_on_target: 'shots_on_target_for',
+  shots_on_target_against: 'shots_on_target_against',
+  possession_pct: 'possession_pct',
+  corners: 'corners',
+  fouls: 'fouls',
+  yellow_cards: 'yellow_cards',
+};
+const TOTALS: Record<string, string> = {
+  clean_sheets: 'clean_sheets',
+  failed_to_score: 'failed_to_score',
+  red_cards: 'red_cards_total',
+};
+
+/**
+ * Filas de la liga como las de StrikerAPI, con los partidos de todos sus clubes: promedio por partido
+ * (solo de los partidos que traen el dato), totales donde la fuente da totales y `games`.
+ */
+export function clubRowsFromMatches(matches: readonly { team: string; stats: Record<string, number> }[]): ClubRow[] {
+  const acc = new Map<string, { games: number; sums: Record<string, number>; counts: Record<string, number> }>();
+  for (const m of matches) {
+    const a = acc.get(m.team) ?? { games: 0, sums: {}, counts: {} };
+    a.games += 1;
+    for (const key of [...Object.keys(AVERAGED), ...Object.keys(TOTALS)]) {
+      const v = m.stats[key];
+      if (v === undefined) continue;
+      a.sums[key] = (a.sums[key] ?? 0) + v;
+      a.counts[key] = (a.counts[key] ?? 0) + 1;
+    }
+    acc.set(m.team, a);
+  }
+  return [...acc].map(([team, a]) => {
+    const stats: Record<string, number> = { games: a.games };
+    for (const [key, out] of Object.entries(AVERAGED)) {
+      const n = a.counts[key];
+      if (n) stats[out] = (a.sums[key] ?? 0) / n;
+    }
+    for (const [key, out] of Object.entries(TOTALS)) {
+      if (a.counts[key]) stats[out] = a.sums[key] ?? 0;
+    }
+    return { team, stats };
+  });
 }

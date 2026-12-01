@@ -1,24 +1,22 @@
 import { StatsLab } from '@/components/stats/stats-lab';
 import { teamAnalyses } from '@/lib/models/analyses';
 import type { Metadata } from 'next';
-import Link from 'next/link';
 import { z } from 'zod';
 
 import { ExcelDownloads } from '@/components/excel-downloads';
+import { StandingsTable } from '@/components/team/standings-table';
 import { TeamTableView } from '@/components/team/team-table';
 import { getCatalog, getStatSets } from '@/lib/data/catalog';
-import { getLeagueClubs, getTeamMatches, getTeamWindowValues } from '@/lib/data/team';
+import { getLeagueClubs, getStandings, getTeamMatches, getTeamWindowValues } from '@/lib/data/team';
 import { ErrorNotice } from '@/components/error-notice';
 import { Section } from '@/components/models/common';
 import { ProbabilityPanel } from '@/components/models/probability-panel';
-import { CURRENT_TEAM } from '@/config/teams';
 import { getStatTests } from '@/lib/data/models';
-import { ClubInterface } from '@/components/club/club-interface';
 import { getSelectedTeam } from '@/lib/selected-team';
 import { SEASON } from '@/lib/season';
 
 export const metadata: Metadata = {
-  description: `Tablas de Boca Juniors ${String(SEASON)} por categoría: resultados, goles, remates, xG, posesión, defensa, balón parado, tramos y rachas.`,
+  description: `Tablas del equipo elegido en ${String(SEASON)} por categoría: resultados, goles, remates, posesión, defensa, balón parado, tramos, rachas y posiciones.`,
 };
 
 // Los parámetros de la URL vienen de afuera: se validan contra listas cerradas (14.3).
@@ -37,16 +35,16 @@ interface PageProps {
 
 export default async function EquipoPage({ searchParams }: PageProps) {
   const team = await getSelectedTeam();
-  if (!team.isBoca) return <ClubInterface view="equipo" uid={team.uid} />;
   const raw = await searchParams;
   const params = searchSchema.parse({ conjunto: raw.conjunto, vista: raw.vista });
-  const [matches, catalog, sets, windowValues, clubs, tests] = await Promise.all([
-    getTeamMatches(),
+  const [matches, catalog, sets, windowValues, clubs, standings, tests] = await Promise.all([
+    getTeamMatches(team),
     getCatalog('team'),
     getStatSets('team'),
-    getTeamWindowValues(),
-    getLeagueClubs(),
-    getStatTests(CURRENT_TEAM.slug),
+    getTeamWindowValues(team),
+    getLeagueClubs(team),
+    getStandings(team),
+    getStatTests(team),
   ]);
   const failed = [matches, catalog, sets, windowValues].flatMap((r) => (r.ok ? [] : [r]))[0];
 
@@ -58,18 +56,16 @@ export default async function EquipoPage({ searchParams }: PageProps) {
             <span className="title-trace">Equipo</span>
           </h1>
           <p className="mt-2 text-muted">
-            Boca Juniors {SEASON} · partidos oficiales · una categoría por vez ·{' '}
-            <Link href="/club/arg-boca-juniors" className="focus-ring underline">
-              ficha con datos abiertos
-            </Link>
+            {team.name} {SEASON} · partidos oficiales · una categoría por vez
           </p>
         </div>
-        <ExcelDownloads />
+        <ExcelDownloads team={team} />
       </div>
       {failed ? (
         <ErrorNotice code={failed.code} />
       ) : matches.ok && catalog.ok && sets.ok && windowValues.ok ? (
         <TeamTableView
+          teamName={team.name}
           matches={matches.data}
           catalog={catalog.data}
           sets={sets.data}
@@ -79,6 +75,17 @@ export default async function EquipoPage({ searchParams }: PageProps) {
           initialView={params.vista}
         />
       ) : null}
+      <Section
+        id="posiciones"
+        title="Posiciones"
+        intro="La tabla anual de la liga (la que publica la fuente o la suma de los torneos del año), el torneo en curso con sus zonas y los promedios."
+      >
+        {standings.ok ? (
+          <StandingsTable tables={standings.data} teamName={team.name} />
+        ) : (
+          <ErrorNotice code={standings.code} />
+        )}
+      </Section>
       {tests.ok && tests.data.length > 0 ? (
         <Section
           id="probabilidad"

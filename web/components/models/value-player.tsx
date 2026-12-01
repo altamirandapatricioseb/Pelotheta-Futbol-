@@ -14,6 +14,7 @@ import { SortableTable } from './sortable-table';
 
 export const SOURCE = 'Valores: transfermarkt-datasets (CC0, datos de Transfermarkt) · modelo: pipeline Pelotheta';
 export const M = (v: number) => v / 1e6;
+const NO_EFFECTS = 'El archivo abierto todavía no trae el aporte de cada característica para esta liga.';
 export const signed = (v: number) => `${v >= 0 ? '+' : '−'}${dec2(Math.abs(v) * 100)} %`;
 
 // Qué mueve el precio, en el orden en que se arma el número.
@@ -69,9 +70,20 @@ interface Props {
   rows: ValueRow[];
   coefs: CoefRow[];
   pool: PoolPlayer[];
+  /** País del club: «argentino» o «de Brasil» al lado de «extranjero». */
+  country: string | null;
 }
 
-export function ValuePlayer({ run, row, rows, coefs, pool }: Props) {
+const nationality = (foreign: boolean | null, country: string | null) =>
+  foreign === null
+    ? 'nacionalidad n/d'
+    : foreign
+      ? 'extranjero'
+      : country === 'Argentina' || country === null
+        ? 'argentino'
+        : `de ${country}`;
+
+export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
   const gap = num(run.params.gap_pct) ?? 25;
   const coef = new Map(coefs.map((c) => [c.feature, c.coef]));
   const b = (id: string) => coef.get(id) ?? 0;
@@ -117,7 +129,7 @@ export function ValuePlayer({ run, row, rows, coefs, pool }: Props) {
       <Section
         id="resumen"
         title={row.name}
-        intro={`${row.position ?? 'Posición n/d'} · ${String(row.detail.age ?? 'n/d')} años · ${dec2(row.detail.contractYears)} años de contrato · ${row.detail.foreign ? 'extranjero' : 'argentino'}.`}
+        intro={`${row.position ?? 'Posición n/d'} · ${String(row.detail.age ?? 'n/d')} años · ${dec2(row.detail.contractYears)} años de contrato · ${nationality(row.detail.foreign, country)}.`}
       >
         <Tiles
           items={[
@@ -129,7 +141,10 @@ export function ValuePlayer({ run, row, rows, coefs, pool }: Props) {
             {
               label: 'Esperado',
               value: eur(row.predicted),
-              hint: `Rango del 95 %: ${eur(row.low)} a ${eur(row.high)}`,
+              hint:
+                row.low === null || row.high === null
+                  ? undefined
+                  : `Rango del 95 %: ${eur(row.low)} a ${eur(row.high)}`,
               help: 'Lo que el modelo espera para alguien como él. El rango es amplio porque jugadores parecidos valen muy distinto.',
             },
             {
@@ -180,6 +195,7 @@ export function ValuePlayer({ run, row, rows, coefs, pool }: Props) {
             source={SOURCE}
             updated={run.trainedAt}
             coverage="Cada barra: cuánto cambia su valor esperado frente al jugador promedio de la liga"
+            empty={effects.length ? undefined : NO_EFFECTS}
             table={{ head: ['Qué', 'Efecto', 'Por qué'], rows: effects.map((e) => [e.label(row), e.value, e.help]) }}
           >
             <BarChart
@@ -197,6 +213,7 @@ export function ValuePlayer({ run, row, rows, coefs, pool }: Props) {
             source={SOURCE}
             updated={run.trainedAt}
             coverage="Cada barra: el valor esperado acumulado después de sumar esa característica (millones de euros)"
+            empty={effects.length ? undefined : NO_EFFECTS}
             table={{
               head: ['Paso', 'Valor esperado', 'Cambio'],
               rows: steps.map((s) => [s.label, s.value, s.change]),
@@ -214,30 +231,32 @@ export function ValuePlayer({ run, row, rows, coefs, pool }: Props) {
             />
           </ChartCard>
         </div>
-        <SortableTable
-          caption={`Cálculo paso a paso del valor esperado de ${row.name}`}
-          rows={steps}
-          rowKey={(s) => s.label}
-          columns={[
-            { id: 'step', label: 'Paso', value: (s) => s.label },
-            {
-              id: 'change',
-              label: 'Efecto',
-              numeric: true,
-              help: 'Cuánto multiplica el valor esa característica.',
-              value: (s) => s.change,
-              render: (s) => (s.change === null ? '—' : signed(s.change)),
-            },
-            {
-              id: 'value',
-              label: 'Valor acumulado',
-              numeric: true,
-              value: (s) => s.value,
-              render: (s) => eur(s.value),
-            },
-            { id: 'why', label: 'Por qué', wrap: true, value: (s) => s.help },
-          ]}
-        />
+        {effects.length ? (
+          <SortableTable
+            caption={`Cálculo paso a paso del valor esperado de ${row.name}`}
+            rows={steps}
+            rowKey={(s) => s.label}
+            columns={[
+              { id: 'step', label: 'Paso', value: (s) => s.label },
+              {
+                id: 'change',
+                label: 'Efecto',
+                numeric: true,
+                help: 'Cuánto multiplica el valor esa característica.',
+                value: (s) => s.change,
+                render: (s) => (s.change === null ? '—' : signed(s.change)),
+              },
+              {
+                id: 'value',
+                label: 'Valor acumulado',
+                numeric: true,
+                value: (s) => s.value,
+                render: (s) => eur(s.value),
+              },
+              { id: 'why', label: 'Por qué', wrap: true, value: (s) => s.help },
+            ]}
+          />
+        ) : null}
       </Section>
 
       <Section id="contexto" title="Su valor en contexto">
@@ -298,7 +317,7 @@ export function ValuePlayer({ run, row, rows, coefs, pool }: Props) {
                 { label: row.name, slot: 1 },
                 { label: 'Resto de la liga', slot: 4 },
               ]}
-              curve={{ label: 'Jugador promedio', slot: 2, points: ageCurve }}
+              curve={coefs.length ? { label: 'Jugador promedio', slot: 2, points: ageCurve } : undefined}
               xLabel="Edad"
               yLabel="Valor (M €)"
               label="Valor de mercado de cada jugador de la liga según su edad"

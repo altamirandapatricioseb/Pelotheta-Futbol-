@@ -5,11 +5,11 @@ import { notFound } from 'next/navigation';
 import { ErrorNotice } from '@/components/error-notice';
 import { ModelHeader } from '@/components/models/common';
 import { type ReportStatRow, ScoutReportView } from '@/components/models/scout-report';
-import { CURRENT_TEAM } from '@/config/teams';
 import { getCatalog } from '@/lib/data/catalog';
 import { loadScouting } from '@/lib/data/scouting';
 import { marketStats } from '@/lib/models/market-stats';
 import { scoutReports } from '@/lib/models/scouting';
+import { getSelectedTeam } from '@/lib/selected-team';
 import { type PlayerRow, playerValue, rankAndPercentile } from '@/lib/stats/catalog';
 
 export const metadata: Metadata = {
@@ -59,16 +59,16 @@ function median(xs: number[]): number | null {
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 export default async function InformePage({ searchParams }: PageProps) {
-  const raw = await searchParams;
+  const [team, raw] = await Promise.all([getSelectedTeam(), searchParams]);
   const name = first(raw.jugador);
   const club = first(raw.club);
   if (!name || !club) notFound();
-  const [loaded, catalog] = await Promise.all([loadScouting(CURRENT_TEAM), getCatalog('player')]);
+  const [loaded, catalog] = await Promise.all([loadScouting(team), getCatalog('player')]);
   if (!loaded.ok || !catalog.ok) {
     return (
       <div className="grid gap-6">
-        <ModelHeader title="Informe de ojeador" subtitle={CURRENT_TEAM.name} />
-        <ErrorNotice code="PEL-DB-001" />
+        <ModelHeader title="Informe de ojeador" subtitle={team.name} />
+        <ErrorNotice code={loaded.ok ? 'PEL-DB-001' : loaded.code} />
       </div>
     );
   }
@@ -121,12 +121,12 @@ export default async function InformePage({ searchParams }: PageProps) {
       </Link>
       <ModelHeader
         title={report.player.name}
-        subtitle={`Informe de ojeador · ${report.player.team} · ${group} · para ${CURRENT_TEAM.name}`}
+        subtitle={`Informe de ojeador · ${report.player.team} · ${group} · para ${team.name}`}
       />
       <ScoutReportView
         report={report}
         rows={rows}
-        team={CURRENT_TEAM.name}
+        team={team.name}
         starters={starters.map((p) => p.name)}
         leaguePeers={peers.length}
         market={market.flatMap((p) =>

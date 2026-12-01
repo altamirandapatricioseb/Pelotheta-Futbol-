@@ -5,6 +5,8 @@ import { useState } from 'react';
 import { ChartCard } from '@/components/charts/chart-card';
 import { BarChart, Heatmap, ScatterChart, type Slot } from '@/components/charts/primitives';
 import type { AlternativeRow, AlternativeSection, ModelRun, StyleRow } from '@/lib/data/models';
+import type { PlayerFact } from '@/lib/models/styles';
+import type { Id } from '@/lib/team-cookie';
 
 import { optionHref } from './alternative-detail';
 import { dec2, eur, num, pct, Section, shortLabels, Tiles, WaitingData } from './common';
@@ -15,9 +17,9 @@ interface Props {
   run: ModelRun | null;
   styles: StyleRow[];
   alternatives: AlternativeRow[];
-  initialPlayer: number | null;
-  /** Valor, edad y minutos de cada jugador propio (para el resumen del elegido). */
-  facts?: Record<number, { value: number | null; age: number | null; minutes: number | null }>;
+  initialPlayer: Id | null;
+  /** Valor, edad y minutos de cada jugador propio por id (para el resumen del elegido). */
+  facts?: Record<string, PlayerFact>;
 }
 
 const SOURCE = 'Pipeline Pelotheta (estadísticas del sistema cada 90 minutos; valores: transfermarkt-datasets)';
@@ -47,7 +49,7 @@ const SECTIONS: { id: AlternativeSection; title: string; intro: string; empty: s
 
 export function AlternativesView({ team, run, styles, alternatives, initialPlayer, facts = {} }: Props) {
   const sorted = [...styles].sort((a, b) => a.name.localeCompare(b.name, 'es'));
-  const [playerId, setPlayerId] = useState(initialPlayer ?? sorted[0]?.playerId ?? 0);
+  const [playerId, setPlayerId] = useState<Id>(initialPlayer ?? sorted[0]?.playerId ?? 0);
   if (!run || run.status !== 'ok' || styles.length === 0) {
     return (
       <WaitingData
@@ -58,11 +60,14 @@ export function AlternativesView({ team, run, styles, alternatives, initialPlaye
   }
   const updated = run.trainedAt;
   const features = (Array.isArray(run.params.features) ? run.params.features : []) as { id: string; label: string }[];
-  const byId = new Map(styles.map((s) => [s.playerId, s]));
+  const byId = new Map(styles.map((s) => [String(s.playerId), s]));
   const short = shortLabels(features.map((f) => f.label));
   const labels = [...new Set(styles.map((s) => s.label))];
   const slotOf = (label: string) => SLOTS[labels.indexOf(label) % SLOTS.length] ?? 1;
-  const target = byId.get(playerId) ?? sorted[0];
+  const target = byId.get(String(playerId)) ?? sorted[0];
+  const fact = target ? facts[String(target.playerId)] : undefined;
+  // Las estadísticas con que se mide el parecido: 17 en Boca, las del perfil público en el resto.
+  const nStats = String(features.length);
   const mine = alternatives.filter((a) => a.playerId === target?.playerId);
   const best = [...mine].sort((a, b) => b.similarity - a.similarity)[0];
   const bySection = (id: AlternativeSection) =>
@@ -78,19 +83,19 @@ export function AlternativesView({ team, run, styles, alternatives, initialPlaye
       <Section
         id="elegir"
         title="Elegí un jugador"
-        intro="Las alternativas se ordenan de la más parecida a la menos. Parecido: cercanía en 17 estadísticas cada 90 minutos, llevadas a la misma escala para que pesen igual."
+        intro={`Las alternativas se ordenan de la más parecida a la menos. Parecido: cercanía en ${nStats} estadísticas cada 90 minutos, llevadas a la misma escala para que pesen igual.`}
       >
         <label className="flex items-center gap-2 text-sm font-semibold">
           Jugador de {team}
           <select
             className="select"
-            value={target?.playerId}
+            value={target ? String(target.playerId) : undefined}
             onChange={(e) => {
-              setPlayerId(Number(e.target.value));
+              setPlayerId(byId.get(e.target.value)?.playerId ?? e.target.value);
             }}
           >
             {sorted.map((s) => (
-              <option key={s.playerId} value={s.playerId}>
+              <option key={s.playerId} value={String(s.playerId)}>
                 {/* Dos jugadores con el mismo apellido se distinguen por la posición. */}
                 {sorted.filter((o) => o.name === s.name).length > 1 ? `${s.name} (${s.position ?? 'n/d'})` : s.name}
               </option>
@@ -108,8 +113,8 @@ export function AlternativesView({ team, run, styles, alternatives, initialPlaye
               },
               {
                 label: 'Valor de mercado',
-                value: eur(facts[target.playerId]?.value ?? null),
-                hint: `${String(facts[target.playerId]?.age ?? 'n/d')} años · ${String(facts[target.playerId]?.minutes ?? 'n/d')} minutos`,
+                value: eur(fact?.value ?? null),
+                hint: `${String(fact?.age ?? 'n/d')} años · ${String(fact?.minutes ?? 'n/d')} minutos`,
               },
               {
                 label: 'Más parecido',
@@ -162,7 +167,7 @@ export function AlternativesView({ team, run, styles, alternatives, initialPlaye
                     id: 'sim',
                     label: 'Parecido',
                     numeric: true,
-                    help: 'Cercanía en las 17 estadísticas cada 90, de 0 a 100 %. 100 % sería el mismo jugador.',
+                    help: `Cercanía en las ${nStats} estadísticas cada 90, de 0 a 100 %. 100 % sería el mismo jugador.`,
                     value: (a) => a.similarity,
                     render: (a) => `${dec2(a.similarity)} %`,
                   },
@@ -204,7 +209,7 @@ export function AlternativesView({ team, run, styles, alternatives, initialPlaye
       <Section
         id="perfiles"
         title="Perfiles de juego (K-means)"
-        intro="K-means agrupa a los jugadores por cercanía en esas 17 estadísticas; el nombre de cada grupo sale de sus dos rasgos más fuertes. El mapa los proyecta en las dos direcciones de mayor varianza. Los arqueros no entran: sus estadísticas son de otro tipo."
+        intro={`K-means agrupa a los jugadores por cercanía en esas ${nStats} estadísticas; el nombre de cada grupo sale de sus dos rasgos más fuertes. El mapa los proyecta en las dos direcciones de mayor varianza. Los arqueros no entran: sus estadísticas son de otro tipo.`}
       >
         <Tiles
           items={[

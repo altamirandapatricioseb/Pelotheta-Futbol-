@@ -2,10 +2,22 @@ import 'server-only';
 
 import type { Json } from '@/lib/database.types';
 import type { DataResult } from '@/lib/data/players';
+import { CURRENT_TEAM } from '@/config/teams';
+import {
+  archiveAlternatives,
+  archiveLeaguePlayers,
+  archiveMarketValues,
+  archiveModelRun,
+  archivePredictions,
+  archiveStatTests,
+  type NextRival,
+} from '@/lib/data/archive/models';
+import type { SelectedTeam } from '@/lib/selected-team';
 import { createApiClient } from '@/lib/supabase/server';
+import type { Id } from '@/lib/team-cookie';
 
 // Lecturas de los modelos (interfaces Valor, Alternativas y Predictor y el panel Probabilidad de Equipo).
-// Todo se filtra por el slug del equipo elegido: las tablas ya están listas para más equipos.
+// Boca lee Supabase; el resto de los clubes, el archivo abierto (lib/data/archive/models.ts) con la misma forma.
 
 function fail(cause: unknown): { ok: false; code: 'PEL-DB-001'; detail: string } {
   return { ok: false, code: 'PEL-DB-001', detail: cause instanceof Error ? cause.message : String(cause) };
@@ -28,12 +40,13 @@ export interface ModelRun {
   trainedAt: string | null;
 }
 
-export async function getModelRun(team: string, model: ModelName): Promise<DataResult<ModelRun | null>> {
+export async function getModelRun(team: SelectedTeam, model: ModelName): Promise<DataResult<ModelRun | null>> {
+  if (!team.isBoca) return archiveModelRun(team.uid, model);
   try {
     const { data, error } = await createApiClient()
       .from('model_run')
       .select('model, status, n, metrics, params, message, trained_at')
-      .eq('team_slug', team)
+      .eq('team_slug', CURRENT_TEAM.slug)
       .eq('model', model)
       .limit(1);
     if (error) return fail(error.message);
@@ -58,7 +71,7 @@ export async function getModelRun(team: string, model: ModelName): Promise<DataR
 }
 
 export interface ValueRow {
-  playerId: number;
+  playerId: Id;
   name: string;
   position: string | null;
   actual: number | null;
@@ -133,7 +146,8 @@ export interface CoefRow {
   high: number;
 }
 
-export async function getMarketValues(team: string): Promise<DataResult<{ rows: ValueRow[]; coefs: CoefRow[] }>> {
+export async function getMarketValues(team: SelectedTeam): Promise<DataResult<{ rows: ValueRow[]; coefs: CoefRow[] }>> {
+  if (!team.isBoca) return archiveMarketValues(team.uid);
   try {
     const client = createApiClient();
     const [pred, coef] = await Promise.all([
@@ -142,12 +156,12 @@ export async function getMarketValues(team: string): Promise<DataResult<{ rows: 
         .select(
           'player_id, player_name, position_group, actual_eur, predicted_eur, low_eur, high_eur, residual_pct, features, detail',
         )
-        .eq('team_slug', team)
+        .eq('team_slug', CURRENT_TEAM.slug)
         .limit(500),
       client
         .from('market_value_coef')
         .select('feature, coef, std_err, t_stat, p_value, ci_low, ci_high')
-        .eq('team_slug', team)
+        .eq('team_slug', CURRENT_TEAM.slug)
         .limit(50),
     ]);
     if (pred.error) return fail(pred.error.message);
@@ -207,7 +221,24 @@ export interface PoolPlayer {
 }
 
 /** Jugadores de la liga (otros clubes) con edad y valor: la nube de referencia de Valor. */
-export async function getLeaguePool(): Promise<DataResult<PoolPlayer[]>> {
+export async function getLeaguePool(team: SelectedTeam): Promise<DataResult<PoolPlayer[]>> {
+  if (!team.isBoca) {
+    const pool = await archiveLeaguePlayers(team.uid);
+    return pool.ok
+      ? {
+          ok: true,
+          data: pool.data.map(({ name, team: club, age, position, value, minutes, stats }) => ({
+            name,
+            team: club,
+            age,
+            position,
+            value,
+            minutes,
+            stats,
+          })),
+        }
+      : pool;
+  }
   try {
     const { data, error } = await createApiClient()
       .from('player_pool')
@@ -233,7 +264,7 @@ export async function getLeaguePool(): Promise<DataResult<PoolPlayer[]>> {
 }
 
 export interface StyleRow {
-  playerId: number;
+  playerId: Id;
   name: string;
   position: string | null;
   cluster: number;
@@ -247,7 +278,7 @@ export interface StyleRow {
 export interface AlternativeMember {
   name: string;
   team: string;
-  playerId: number | null;
+  playerId: Id | null;
   position: string | null;
   profile: string;
   value: number | null;
@@ -261,7 +292,7 @@ export interface AlternativeMember {
 export type AlternativeSection = 'externo' | 'dupla' | 'club';
 
 export interface AlternativeRow {
-  playerId: number;
+  playerId: Id;
   section: AlternativeSection;
   rank: number;
   members: AlternativeMember[];
@@ -289,20 +320,21 @@ function members(v: Json | null): AlternativeMember[] {
 }
 
 export async function getAlternatives(
-  team: string,
+  team: SelectedTeam,
 ): Promise<DataResult<{ styles: StyleRow[]; alternatives: AlternativeRow[] }>> {
+  if (!team.isBoca) return archiveAlternatives(team.uid);
   try {
     const client = createApiClient();
     const [st, alt] = await Promise.all([
       client
         .from('player_style')
         .select('player_id, player_name, position_group, cluster, cluster_label, pc1, pc2, features, percentiles')
-        .eq('team_slug', team)
+        .eq('team_slug', CURRENT_TEAM.slug)
         .limit(1000),
       client
         .from('player_alternative')
         .select('player_id, section, rank, members, similarity, total_value_eur, savings_eur')
-        .eq('team_slug', team)
+        .eq('team_slug', CURRENT_TEAM.slug)
         .order('rank')
         .limit(5000),
     ]);
@@ -399,9 +431,15 @@ export interface Strength {
   form: number | null;
 }
 
+export type { NextRival };
+
+/** Backtest y fuerzas de la liga; `teamName` es el nombre del club en esas tablas y `nextRival` su próximo partido. */
 export async function getPredictions(
-  team: string,
-): Promise<DataResult<{ predictions: Prediction[]; strengths: Strength[] }>> {
+  team: SelectedTeam,
+): Promise<
+  DataResult<{ predictions: Prediction[]; strengths: Strength[]; teamName: string; nextRival: NextRival | null }>
+> {
+  if (!team.isBoca) return archivePredictions(team.uid);
   try {
     const client = createApiClient();
     const [pr, st] = await Promise.all([
@@ -410,7 +448,7 @@ export async function getPredictions(
         .select(
           'kind, match_date, home_team, away_team, lambda_home, lambda_away, p_home, p_draw, p_away, top_scores, score_matrix, sim, actual_home, actual_away, competition, neutral',
         )
-        .eq('team_slug', team)
+        .eq('team_slug', CURRENT_TEAM.slug)
         .order('match_date')
         .limit(1000),
       client
@@ -418,7 +456,7 @@ export async function getPredictions(
         .select(
           'team_name, attack_home, attack_away, defense_home, defense_away, goals_for, goals_against, squad_value_eur, competition, estimated, country, league, elo, form',
         )
-        .eq('team_slug', team)
+        .eq('team_slug', CURRENT_TEAM.slug)
         .limit(1000),
     ]);
     if (pr.error) return fail(pr.error.message);
@@ -426,6 +464,8 @@ export async function getPredictions(
     return {
       ok: true,
       data: {
+        teamName: CURRENT_TEAM.name,
+        nextRival: null,
         predictions: pr.data.flatMap((r): Prediction[] =>
           r.home_team === null || r.away_team === null
             ? []
@@ -492,12 +532,13 @@ export interface StatTest {
   detail: Record<string, Json>;
 }
 
-export async function getStatTests(team: string): Promise<DataResult<StatTest[]>> {
+export async function getStatTests(team: SelectedTeam): Promise<DataResult<StatTest[]>> {
+  if (!team.isBoca) return archiveStatTests(team.uid);
   try {
     const { data, error } = await createApiClient()
       .from('stat_test')
       .select('test_id, title_es, statistic, df, p_value, decision_es, detail')
-      .eq('team_slug', team)
+      .eq('team_slug', CURRENT_TEAM.slug)
       .order('test_id')
       .limit(50);
     if (error) return fail(error.message);

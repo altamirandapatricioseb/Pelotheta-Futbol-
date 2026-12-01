@@ -6,9 +6,7 @@ import type { Metadata } from 'next';
 import { ErrorNotice } from '@/components/error-notice';
 import { ModelHeader } from '@/components/models/common';
 import { PredictorView } from '@/components/models/predictor-view';
-import { CURRENT_TEAM } from '@/config/teams';
 import { getModelRun, getPredictions, getStatTests } from '@/lib/data/models';
-import { ClubInterface } from '@/components/club/club-interface';
 import { getSelectedTeam } from '@/lib/selected-team';
 import { SEASON } from '@/lib/season';
 
@@ -19,27 +17,27 @@ export const metadata: Metadata = {
 
 export default async function PredictorPage() {
   const team = await getSelectedTeam();
-  if (!team.isBoca) return <ClubInterface view="predictor" uid={team.uid} />;
   const [run, data, tests, matches] = await Promise.all([
-    getModelRun(CURRENT_TEAM.slug, 'predictor_partido'),
-    getPredictions(CURRENT_TEAM.slug),
-    getStatTests(CURRENT_TEAM.slug),
-    getTeamMatches(),
+    getModelRun(team, 'predictor_partido'),
+    getPredictions(team),
+    getStatTests(team),
+    getTeamMatches(team),
   ]);
   return (
     <div className="grid gap-6">
-      <ModelHeader title="Predictor" subtitle={`${CURRENT_TEAM.name} · liga ${String(SEASON)} · modelo de Poisson`} />
+      <ModelHeader title="Predictor" subtitle={`${team.name} · liga ${String(SEASON)} · modelo de Poisson`} />
       {!run.ok ? (
         <ErrorNotice code={run.code} />
       ) : !data.ok ? (
         <ErrorNotice code={data.code} />
       ) : (
         <PredictorView
-          team={CURRENT_TEAM.name}
+          team={data.data.teamName}
           run={run.data}
           predictions={data.data.predictions}
           strengths={data.data.strengths}
           tests={tests.ok ? tests.data : []}
+          nextRival={data.data.nextRival}
         />
       )}
       {matches.ok ? <StatsLab analyses={predictorAnalyses(matches.data)} /> : null}

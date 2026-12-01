@@ -5,9 +5,7 @@ import type { Metadata } from 'next';
 import { ErrorNotice } from '@/components/error-notice';
 import { ModelHeader } from '@/components/models/common';
 import { ValueView } from '@/components/models/value-view';
-import { CURRENT_TEAM } from '@/config/teams';
 import { getMarketValues, getModelRun } from '@/lib/data/models';
-import { ClubInterface } from '@/components/club/club-interface';
 import { getSelectedTeam } from '@/lib/selected-team';
 
 export const metadata: Metadata = {
@@ -17,16 +15,12 @@ export const metadata: Metadata = {
 
 export default async function ValorPage() {
   const team = await getSelectedTeam();
-  if (!team.isBoca) return <ClubInterface view="valor" uid={team.uid} />;
-  const [run, values] = await Promise.all([
-    getModelRun(CURRENT_TEAM.slug, 'valor_mercado'),
-    getMarketValues(CURRENT_TEAM.slug),
-  ]);
+  const [run, values] = await Promise.all([getModelRun(team, 'valor_mercado'), getMarketValues(team)]);
   return (
     <div className="grid gap-6">
       <ModelHeader
         title="Valor"
-        subtitle={`${CURRENT_TEAM.name} · lo que vale en el mercado contra lo que se esperaría por edad, contrato, club y rendimiento`}
+        subtitle={`${team.name} · lo que vale en el mercado contra lo que se esperaría por edad, contrato, club y rendimiento`}
       />
       {!run.ok ? (
         <ErrorNotice code={run.code} />

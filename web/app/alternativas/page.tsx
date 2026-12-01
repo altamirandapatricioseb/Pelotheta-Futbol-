@@ -5,11 +5,11 @@ import type { Metadata } from 'next';
 import { ErrorNotice } from '@/components/error-notice';
 import { AlternativesView } from '@/components/models/alternatives-view';
 import { ModelHeader } from '@/components/models/common';
-import { CURRENT_TEAM } from '@/config/teams';
 import { getAlternatives, getMarketValues, getModelRun } from '@/lib/data/models';
 import { getCatalog } from '@/lib/data/catalog';
 import { getPlayerMaster } from '@/lib/data/players';
-import { ClubInterface } from '@/components/club/club-interface';
+import { parseId } from '@/lib/models/ids';
+import { playerFacts } from '@/lib/models/styles';
 import { getSelectedTeam } from '@/lib/selected-team';
 
 export const metadata: Metadata = {
@@ -22,52 +22,48 @@ interface PageProps {
 }
 
 export default async function AlternativasPage({ searchParams }: PageProps) {
-  const team = await getSelectedTeam();
-  if (!team.isBoca) return <ClubInterface view="alternativas" uid={team.uid} />;
-  const raw = await searchParams;
-  const requested = Number(Array.isArray(raw.jugador) ? raw.jugador[0] : raw.jugador);
+  const [team, raw] = await Promise.all([getSelectedTeam(), searchParams]);
+  const requested = parseId(Array.isArray(raw.jugador) ? raw.jugador[0] : raw.jugador);
   const [run, data, values, master, catalog] = await Promise.all([
-    getModelRun(CURRENT_TEAM.slug, 'alternativas'),
-    getAlternatives(CURRENT_TEAM.slug),
-    getMarketValues(CURRENT_TEAM.slug),
-    getPlayerMaster('todas'),
+    getModelRun(team, 'alternativas'),
+    getAlternatives(team),
+    getMarketValues(team),
+    getPlayerMaster(team, 'todas'),
     getCatalog('player'),
   ]);
-  const valueOf = new Map((values.ok ? values.data.rows : []).map((r) => [r.playerId, r.actual]));
-  const facts = Object.fromEntries(
-    (master.ok ? master.data : []).map((p) => [
-      p.playerId,
-      { value: valueOf.get(p.playerId) ?? null, age: p.age, minutes: p.minutes },
-    ]),
+  const facts = playerFacts(
+    data.ok ? data.data.styles : [],
+    master.ok ? master.data : [],
+    values.ok ? values.data.rows : [],
+    !team.isBoca,
   );
+  // Nombres de las estadísticas: las del perfil público (resto de los clubes) vienen en el run; el catálogo manda en Boca.
+  const features = (run.ok && Array.isArray(run.data?.params.features) ? run.data.params.features : []) as {
+    id: string;
+    label: string;
+  }[];
+  const labels = {
+    ...Object.fromEntries(features.map((f) => [f.id, f.label])),
+    ...Object.fromEntries((catalog.ok ? catalog.data : []).map((s) => [s.id, s.short || s.name])),
+  };
   return (
     <div className="grid gap-6">
-      <ModelHeader
-        title="Alternativas"
-        subtitle={`${CURRENT_TEAM.name} · elegí un jugador y mirá quién juega parecido`}
-      />
+      <ModelHeader title="Alternativas" subtitle={`${team.name} · elegí un jugador y mirá quién juega parecido`} />
       {!run.ok ? (
         <ErrorNotice code={run.code} />
       ) : !data.ok ? (
         <ErrorNotice code={data.code} />
       ) : (
         <AlternativesView
-          key={Number.isInteger(requested) ? requested : 'inicio'}
-          team={CURRENT_TEAM.name}
+          key={requested === null ? 'inicio' : String(requested)}
+          team={team.name}
           run={run.data}
           {...data.data}
-          initialPlayer={Number.isInteger(requested) && requested > 0 ? requested : null}
+          initialPlayer={requested}
           facts={facts}
         />
       )}
-      {data.ok ? (
-        <StatsLab
-          analyses={styleAnalyses(
-            data.data.styles,
-            Object.fromEntries((catalog.ok ? catalog.data : []).map((s) => [s.id, s.short || s.name])),
-          )}
-        />
-      ) : null}
+      {data.ok ? <StatsLab analyses={styleAnalyses(data.data.styles, labels)} /> : null}
     </div>
   );
 }

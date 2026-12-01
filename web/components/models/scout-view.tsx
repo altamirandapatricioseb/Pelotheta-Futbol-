@@ -134,7 +134,7 @@ function DepthMatrix({ needs }: { needs: Need[] }) {
                         .map((p) => (
                           <Link
                             key={p.id}
-                            href={`/jugador/${String(p.id)}`}
+                            href={`/jugador/${encodeURIComponent(String(p.id))}`}
                             className="scout-chip focus-ring"
                             style={{ background: violet((100 * p.minutes) / maxMinutes) }}
                             title={`${p.name}: ${String(p.age)} años, ${String(p.minutes)} minutos`}
@@ -210,7 +210,7 @@ function NeedCard({ need }: { need: Need }) {
               return (
                 <tr key={p.id}>
                   <th scope="row">
-                    <Link href={`/jugador/${String(p.id)}`} className="text-link hover:underline">
+                    <Link href={`/jugador/${encodeURIComponent(String(p.id))}`} className="text-link hover:underline">
                       {p.name}
                     </Link>
                     {p.contractYears !== null && p.contractYears <= 1 ? (
@@ -314,7 +314,7 @@ export function ScoutView({ needs, reports, marketSize }: { needs: Need[]; repor
           {
             label: 'Jugadores en el mercado',
             value: String(marketSize),
-            help: 'Jugadores de otros clubes de la liga con valor de mercado cargado.',
+            help: 'Jugadores de otros clubes de la liga con valor de mercado o estadísticas cargadas.',
           },
           {
             label: 'Para fichar',

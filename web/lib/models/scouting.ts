@@ -1,3 +1,5 @@
+import type { Id } from '@/lib/team-cookie';
+
 // Ojeador: lee el plantel (minutos, estadísticas, edad, contrato) y el mercado de la liga (valor, edad,
 // posición y, cuando la fuente las trae, estadísticas) y arma informes de fichaje con nota.
 // Todo se calcula en el momento con lo que haya cargado: sirve igual para cualquier equipo nuevo, y
@@ -73,7 +75,8 @@ export const POSITION_STATS: Record<Group, StatDef[]> = {
 };
 
 export interface SquadPlayer {
-  id: number;
+  /** Id de la ficha del jugador: número en Boca, texto de la fuente en el resto. */
+  id: Id;
   name: string;
   position: string | null;
   age: number | null;

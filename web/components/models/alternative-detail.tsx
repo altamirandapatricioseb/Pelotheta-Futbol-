@@ -32,7 +32,7 @@ export const SECTION_LABEL: Record<AlternativeSection, string> = {
 };
 const optionName = (a: AlternativeRow) => a.members.map((m) => m.name).join(' + ');
 export const optionHref = (a: AlternativeRow) =>
-  `/alternativas/${String(a.playerId)}?seccion=${a.section}&opcion=${String(a.rank)}`;
+  `/alternativas/${encodeURIComponent(String(a.playerId))}?seccion=${a.section}&opcion=${String(a.rank)}`;
 
 /** Percentil (0 a 100) de un valor dentro de los del plantel: qué parte del plantel está por debajo. */
 function percentile(v: number | null, squad: number[]): number | null {
@@ -99,14 +99,14 @@ export function AlternativeDetail({
       <Section
         id="resumen"
         title={`Sale ${target.name}, entra ${name}`}
-        intro={`${SECTION_LABEL[chosen.section]} · opción ${String(chosen.rank)}. El parecido mide qué tan cerca están sus 17 estadísticas cada 90 minutos, llevadas a la misma escala; 100 % sería el mismo jugador.`}
+        intro={`${SECTION_LABEL[chosen.section]} · opción ${String(chosen.rank)}. El parecido mide qué tan cerca están sus ${String(features.length)} estadísticas cada 90 minutos, llevadas a la misma escala; 100 % sería el mismo jugador.`}
       >
         <Tiles
           items={[
             {
               label: 'Parecido',
               value: `${dec2(chosen.similarity)} %`,
-              help: 'Cercanía entre los dos perfiles en las 17 estadísticas, de 0 a 100 %. Arriba de 80 % juegan muy parecido.',
+              help: `Cercanía entre los dos perfiles en las ${String(features.length)} estadísticas, de 0 a 100 %. Arriba de 80 % juegan muy parecido.`,
             },
             {
               label: 'Perfil',
@@ -154,7 +154,10 @@ export function AlternativeDetail({
           ]}
         />
         <nav aria-label="Otras opciones" className="flex flex-wrap gap-2">
-          <Link href={`/alternativas?jugador=${String(target.playerId)}`} className="chip focus-ring">
+          <Link
+            href={`/alternativas?jugador=${encodeURIComponent(String(target.playerId))}`}
+            className="chip focus-ring"
+          >
             ← Todas las opciones de {target.name}
           </Link>
           {options

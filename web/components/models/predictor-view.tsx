@@ -4,7 +4,7 @@ import { useState } from 'react';
 
 import { ChartCard } from '@/components/charts/chart-card';
 import { BarChart, Heatmap, ScatterChart } from '@/components/charts/primitives';
-import type { ModelRun, Prediction, StatTest, Strength } from '@/lib/data/models';
+import type { ModelRun, NextRival, Prediction, StatTest, Strength } from '@/lib/data/models';
 import {
   average,
   type Glm,
@@ -26,6 +26,8 @@ interface Props {
   predictions: Prediction[];
   strengths: Strength[];
   tests: StatTest[];
+  /** Próximo partido de liga: el escenario arranca con ese rival y esa localía. */
+  nextRival?: NextRival | null;
 }
 
 const SOURCE =
@@ -100,7 +102,7 @@ const ZONE = 'zona';
 const COUNTRY_MEAN = 'pais';
 const LEAGUE_MEAN = 'media';
 
-export function PredictorView({ team, run, predictions, strengths, tests }: Props) {
+export function PredictorView({ team, run, predictions, strengths, tests, nextRival = null }: Props) {
   const updated = run?.trainedAt ?? null;
   const m = run?.metrics ?? {};
   const glm = (m.glm ?? null) as unknown as Glm | null;
@@ -116,12 +118,20 @@ export function PredictorView({ team, run, predictions, strengths, tests }: Prop
     [...new Set(others.filter((s) => (s.country ?? 'Sin datos') === c).map((s) => s.league ?? 'Sin datos'))].sort(
       (a, b) => (a === homeLeague ? -1 : b === homeLeague ? 1 : a.localeCompare(b, 'es')),
     );
-  // Por defecto: contra la media de la liga propia.
-  const [country, setCountry] = useState(homeCountry);
-  const [league, setLeague] = useState(homeLeague);
-  const [rival, setRival] = useState(LEAGUE_MEAN);
-  const [venue, setVenue] = useState<Venue>('local');
+  // Por defecto: el próximo rival de liga si se conoce; si no, la media de la liga propia.
+  const next = nextRival ? others.find((s) => s.team === nextRival.team) : undefined;
+  const [country, setCountry] = useState(next ? (next.country ?? 'Sin datos') : homeCountry);
+  const [league, setLeague] = useState(next ? (next.league ?? 'Sin datos') : homeLeague);
+  const [rival, setRival] = useState(next ? next.team : LEAGUE_MEAN);
+  const [venue, setVenue] = useState<Venue>(next && nextRival ? nextRival.venue : 'local');
   const ownRow = strengths.find((s) => s.team === team);
+  const backtest = predictions.filter((p) => p.kind === 'backtest');
+  const outcome = (p: Prediction) => {
+    if (p.actualHome === null || p.actualAway === null) return null;
+    const own = p.home === team ? p.actualHome : p.actualAway;
+    const other = p.home === team ? p.actualAway : p.actualHome;
+    return own > other ? 'Ganó' : own === other ? 'Empató' : 'Perdió';
+  };
 
   if (!run || run.status !== 'ok' || !glm || !ownRow) {
     return (
@@ -130,6 +140,15 @@ export function PredictorView({ team, run, predictions, strengths, tests }: Prop
           title="El predictor espera resultados de la liga"
           message={run?.message ?? 'Todavía no corrió el pipeline con el paso de modelos.'}
         />
+        {backtest.length > 0 ? (
+          <Section
+            id="backtest"
+            title="¿Acierta? Backtest sin mirar el futuro"
+            intro="Cada partido de la liga de este año se predijo solo con los partidos anteriores."
+          >
+            <BacktestTable team={team} backtest={backtest} outcome={outcome} />
+          </Section>
+        ) : null}
         <Section id="probabilidad" title="Probabilidad del equipo">
           <ProbabilityPanel tests={tests} updated={updated} />
         </Section>
@@ -175,18 +194,11 @@ export function PredictorView({ team, run, predictions, strengths, tests }: Prop
   const size = view.matrix.length;
   const ownPmf = view.matrix.map((row) => row.reduce((a, b) => a + b, 0));
   const rivalPmf = (view.matrix[0] ?? []).map((_, j) => view.matrix.reduce((a, row) => a + (row[j] ?? 0), 0));
-  const backtest = predictions.filter((p) => p.kind === 'backtest');
   const calibration = (Array.isArray(m.calibration) ? m.calibration : []) as {
     bin: number;
     predicted: number;
     observed: number | null;
   }[];
-  const outcome = (p: Prediction) => {
-    if (p.actualHome === null || p.actualAway === null) return null;
-    const own = p.home === team ? p.actualHome : p.actualAway;
-    const other = p.home === team ? p.actualAway : p.actualHome;
-    return own > other ? 'Ganó' : own === other ? 'Empató' : 'Perdió';
-  };
   const venueText =
     venue === 'local' ? `${team} de local` : venue === 'visitante' ? `${team} de visitante` : 'cancha neutral';
 
@@ -280,6 +292,7 @@ export function PredictorView({ team, run, predictions, strengths, tests }: Prop
           </div>
         </div>
         <p className="text-sm text-muted">
+          {next && picked === next && nextRival ? `Próximo partido (${nextRival.date}): ` : ''}
           {team} contra <strong>{rivalName}</strong>
           {rivalProfile.count > 1 ? ` (${String(rivalProfile.count)} equipos)` : ''} · {venueText}.
           {rivalProfile.estimated
@@ -324,7 +337,7 @@ export function PredictorView({ team, run, predictions, strengths, tests }: Prop
             },
             {
               label: 'Valor de los planteles',
-              value: `${dec2(M(ownRow.value))} M €`,
+              value: ownRow.value === null ? 'n/d' : `${dec2(M(ownRow.value))} M €`,
               hint: `Rival: ${dec2(M(rivalProfile.value))} M €${rivalProfile.estimated ? ' (con supuestos)' : ''}`,
               help: 'Suma de los valores de mercado de cada plantel (transfermarkt-datasets); en una media, la media geométrica. Es la variable que más mejoró las predicciones.',
             },
@@ -502,54 +515,7 @@ export function PredictorView({ team, run, predictions, strengths, tests }: Prop
             />
           </ChartCard>
         </div>
-        {backtest.length > 0 ? (
-          <SortableTable
-            caption={`Predicción previa de cada partido de ${team} y resultado`}
-            rows={[...backtest].reverse()}
-            rowKey={(p) => `${p.date ?? ''}-${p.home}-${p.away}`}
-            columns={[
-              { id: 'date', label: 'Fecha', value: (p) => p.date },
-              {
-                id: 'match',
-                label: 'Partido',
-                value: (p) => `${p.home} ${String(p.actualHome)}–${String(p.actualAway)} ${p.away}`,
-              },
-              {
-                id: 'win',
-                label: 'Gana',
-                numeric: true,
-                help: 'Probabilidad de ganar que daba el modelo antes del partido.',
-                value: (p) => fromTeam(p, p.home === team).win,
-                render: (p) => pct(fromTeam(p, p.home === team).win),
-              },
-              {
-                id: 'draw',
-                label: 'Empata',
-                numeric: true,
-                value: (p) => p.pDraw,
-                render: (p) => pct(p.pDraw),
-              },
-              {
-                id: 'loss',
-                label: 'Pierde',
-                numeric: true,
-                value: (p) => fromTeam(p, p.home === team).loss,
-                render: (p) => pct(fromTeam(p, p.home === team).loss),
-              },
-              { id: 'result', label: 'Resultado', value: (p) => outcome(p) },
-              {
-                id: 'hit',
-                label: 'Lo más probable',
-                help: 'Si el resultado más probable según el modelo fue el que pasó.',
-                value: (p) => (mostLikely(p, team) === outcome(p) ? 1 : 0),
-                render: (p) => {
-                  const best = mostLikely(p, team);
-                  return best === outcome(p) ? `Acertó (${best.toLowerCase()})` : `Falló (decía ${best.toLowerCase()})`;
-                },
-              },
-            ]}
-          />
-        ) : null}
+        {backtest.length > 0 ? <BacktestTable team={team} backtest={backtest} outcome={outcome} /> : null}
       </Section>
 
       <Section
@@ -636,5 +602,65 @@ export function PredictorView({ team, run, predictions, strengths, tests }: Prop
         <ProbabilityPanel tests={tests} updated={updated} />
       </Section>
     </div>
+  );
+}
+
+/** Predicción previa de cada partido del club contra el resultado. */
+function BacktestTable({
+  team,
+  backtest,
+  outcome,
+}: {
+  team: string;
+  backtest: Prediction[];
+  outcome: (p: Prediction) => 'Ganó' | 'Empató' | 'Perdió' | null;
+}) {
+  return (
+    <SortableTable
+      caption={`Predicción previa de cada partido de ${team} y resultado`}
+      rows={[...backtest].reverse()}
+      rowKey={(p) => `${p.date ?? ''}-${p.home}-${p.away}`}
+      columns={[
+        { id: 'date', label: 'Fecha', value: (p) => p.date },
+        {
+          id: 'match',
+          label: 'Partido',
+          value: (p) => `${p.home} ${String(p.actualHome)}–${String(p.actualAway)} ${p.away}`,
+        },
+        {
+          id: 'win',
+          label: 'Gana',
+          numeric: true,
+          help: 'Probabilidad de ganar que daba el modelo antes del partido.',
+          value: (p) => fromTeam(p, p.home === team).win,
+          render: (p) => pct(fromTeam(p, p.home === team).win),
+        },
+        {
+          id: 'draw',
+          label: 'Empata',
+          numeric: true,
+          value: (p) => p.pDraw,
+          render: (p) => pct(p.pDraw),
+        },
+        {
+          id: 'loss',
+          label: 'Pierde',
+          numeric: true,
+          value: (p) => fromTeam(p, p.home === team).loss,
+          render: (p) => pct(fromTeam(p, p.home === team).loss),
+        },
+        { id: 'result', label: 'Resultado', value: (p) => outcome(p) },
+        {
+          id: 'hit',
+          label: 'Lo más probable',
+          help: 'Si el resultado más probable según el modelo fue el que pasó.',
+          value: (p) => (mostLikely(p, team) === outcome(p) ? 1 : 0),
+          render: (p) => {
+            const best = mostLikely(p, team);
+            return best === outcome(p) ? `Acertó (${best.toLowerCase()})` : `Falló (decía ${best.toLowerCase()})`;
+          },
+        },
+      ]}
+    />
   );
 }

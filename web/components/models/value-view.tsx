@@ -30,6 +30,9 @@ export function ValueView({ run, rows, coefs }: Props) {
   const adjust = (m.performance_adjust ?? null) as { b: number; p_value: number; n: number } | null;
   const coef = new Map(coefs.map((c) => [c.feature, c.coef]));
   const peak = (coef.get('edad2') ?? 0) < 0 ? -(coef.get('edad') ?? 0) / (2 * (coef.get('edad2') ?? 1)) : null;
+  // La liga y cómo se midió el error vienen del run (los demás clubes usan la regresión de su liga).
+  const league = typeof run.params.league_name === 'string' ? run.params.league_name : 'Liga Profesional';
+  const crossValidated = run.params.oos === 'cv';
   const sameName = (r: ValueRow) => players.filter((o) => o.name === r.name).length > 1;
   const nameOf = (r: ValueRow) => (sameName(r) ? `${r.name} (${r.position ?? 'n/d'})` : r.name);
 
@@ -91,7 +94,7 @@ export function ValueView({ run, rows, coefs }: Props) {
       <Section
         id="como-se-lee"
         title="Cómo funciona"
-        intro={`El modelo aprende de ${String(run.n)} jugadores de toda la Liga Profesional cuánto vale alguien según su edad, su posición, los años de contrato, si es extranjero y el tamaño de su club. Después corrige con el rendimiento de cada jugador del plantel. La diferencia entre el valor real y el esperado dice si el mercado lo paga más o si sale barato.`}
+        intro={`El modelo aprende de ${String(run.n)} jugadores de toda la ${league} cuánto vale alguien según su edad, su posición, los años de contrato, si es extranjero y el tamaño de su club.${adjust ? ' Después corrige con el rendimiento de cada jugador del plantel.' : ''} La diferencia entre el valor real y el esperado dice si el mercado lo paga más o si sale barato.`}
       >
         <Tiles
           items={[
@@ -99,7 +102,9 @@ export function ValueView({ run, rows, coefs }: Props) {
               label: 'Error típico',
               value: num(m.median_ape_oos) === null ? 'n/d' : `${dec2(num(m.median_ape_oos))} %`,
               hint: 'A la mitad de los jugadores, menos que esto',
-              help: 'Medido sin trampa: se entrena sin los jugadores del club y se los predice. A la mitad de ellos el modelo les erra por menos de este porcentaje de su valor real.',
+              help: crossValidated
+                ? 'Medido sin trampa: a cada jugador lo predice una regresión entrenada sin él (validación cruzada en cinco partes). A la mitad de los jugadores del club el modelo les erra por menos de este porcentaje de su valor real.'
+                : 'Medido sin trampa: se entrena sin los jugadores del club y se los predice. A la mitad de ellos el modelo les erra por menos de este porcentaje de su valor real.',
             },
             {
               label: 'Error promedio',
@@ -138,7 +143,7 @@ export function ValueView({ run, rows, coefs }: Props) {
           caption="Valor real, esperado y diferencia de cada jugador"
           rows={players}
           rowKey={(r) => String(r.playerId)}
-          rowHref={(r) => `/valor/${String(r.playerId)}`}
+          rowHref={(r) => `/valor/${encodeURIComponent(String(r.playerId))}`}
           columns={columns}
         />
         <div className="chart-grid-layout">
@@ -201,50 +206,56 @@ export function ValueView({ run, rows, coefs }: Props) {
         title="Qué mueve el precio en la liga"
         intro={`Cada fila es una característica del jugador. «Significativa» quiere decir que el efecto es demasiado grande para ser casualidad (p < 0,05).${adjust ? ` Ajuste por rendimiento con ${String(adjust.n)} jugadores del plantel: +1 punto de índice ≈ ${signed(Math.exp(adjust.b) - 1)} de valor (p ${pValue(adjust.p_value)}).` : ''}`}
       >
-        <SortableTable
-          caption="Coeficientes de la regresión del valor de mercado"
-          rows={coefs.filter((c) => c.feature !== 'intercepto')}
-          rowKey={(c) => c.feature}
-          columns={[
-            {
-              id: 'var',
-              label: 'Característica',
-              value: (c) => featureLabel(run, c.feature),
-              help: 'Qué se mide de cada jugador.',
-            },
-            {
-              id: 'effect',
-              label: 'Efecto en el valor',
-              wrap: true,
-              value: (c) => c.coef,
-              help: 'Cuánto cambia el valor cuando cambia la característica, con todo lo demás igual.',
-              render: (c) => effectText(c, peak),
-            },
-            {
-              id: 'sig',
-              label: '¿Significativa?',
-              value: (c) => c.p,
-              help: 'Sí si p < 0,05: el efecto difícilmente sea casualidad.',
-              render: (c) => (c.p < 0.05 ? `Sí (p ${pValue(c.p)})` : `No (p ${pValue(c.p)})`),
-            },
-            {
-              id: 'beta',
-              label: 'β',
-              numeric: true,
-              value: (c) => c.coef,
-              help: 'Coeficiente en ln(valor). e^β − 1 es el cambio porcentual.',
-              render: (c) => dec2(c.coef),
-            },
-            {
-              id: 'ci',
-              label: 'IC 95 %',
-              numeric: true,
-              value: (c) => c.low,
-              help: 'Rango donde está el β verdadero con 95 % de confianza. Si no toca el 0, el efecto es real.',
-              render: (c) => `[${dec2(c.low)}; ${dec2(c.high)}]`,
-            },
-          ]}
-        />
+        {coefs.length === 0 ? (
+          <p className="text-sm text-muted">
+            Los coeficientes de la regresión de la {league} todavía no se publican en el archivo abierto.
+          </p>
+        ) : (
+          <SortableTable
+            caption="Coeficientes de la regresión del valor de mercado"
+            rows={coefs.filter((c) => c.feature !== 'intercepto')}
+            rowKey={(c) => c.feature}
+            columns={[
+              {
+                id: 'var',
+                label: 'Característica',
+                value: (c) => featureLabel(run, c.feature),
+                help: 'Qué se mide de cada jugador.',
+              },
+              {
+                id: 'effect',
+                label: 'Efecto en el valor',
+                wrap: true,
+                value: (c) => c.coef,
+                help: 'Cuánto cambia el valor cuando cambia la característica, con todo lo demás igual.',
+                render: (c) => effectText(c, peak),
+              },
+              {
+                id: 'sig',
+                label: '¿Significativa?',
+                value: (c) => c.p,
+                help: 'Sí si p < 0,05: el efecto difícilmente sea casualidad.',
+                render: (c) => (c.p < 0.05 ? `Sí (p ${pValue(c.p)})` : `No (p ${pValue(c.p)})`),
+              },
+              {
+                id: 'beta',
+                label: 'β',
+                numeric: true,
+                value: (c) => c.coef,
+                help: 'Coeficiente en ln(valor). e^β − 1 es el cambio porcentual.',
+                render: (c) => dec2(c.coef),
+              },
+              {
+                id: 'ci',
+                label: 'IC 95 %',
+                numeric: true,
+                value: (c) => c.low,
+                help: 'Rango donde está el β verdadero con 95 % de confianza. Si no toca el 0, el efecto es real.',
+                render: (c) => `[${dec2(c.low)}; ${dec2(c.high)}]`,
+              },
+            ]}
+          />
+        )}
       </Section>
     </div>
   );

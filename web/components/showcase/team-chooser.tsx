@@ -16,6 +16,8 @@ import { TEAM_COOKIE } from '@/lib/team-cookie';
 
 import { SEASON } from '@/lib/season';
 
+import { ThetaLoader } from './theta-mark';
+
 const EASE = [0.16, 1, 0.3, 1] as const;
 
 // La pantalla entra destapándose desde arriba (máscara) y las fichas suben escalonadas.
@@ -165,7 +167,12 @@ export function TeamChooser({ countries }: { countries: readonly Country[] }) {
         <AnimatePresence mode="wait" initial={false}>
           <motion.section key={step} variants={SCREEN} initial="hidden" animate="show" exit="exit" aria-live="polite">
             <h1 className="show-title">{title}</h1>
-            {step < 3 ? <ul className="show-tiles">{tiles(country, category)}</ul> : null}
+            {step < 3 ? (
+              <ul className="show-tiles">{tiles(country, category)}</ul>
+            ) : (
+              // Hasta que llegan las interfaces del club (lectura del Parquet en el servidor).
+              <ThetaLoader label={`Cargando ${team?.name ?? 'el club'}`} />
+            )}
           </motion.section>
         </AnimatePresence>
       </div>

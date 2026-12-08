@@ -2470,3 +2470,94 @@ h3 {
   font-weight: 600;
   padding: 4px 8px;
 }
+
+/* Espera de datos (ThetaLoader): el logo Θ en un ciclo. Mismo para todos los clubes; los colores salen
+   del tema, así que sirve en claro y oscuro. */
+.theta-loader {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  padding-block: clamp(48px, 12vh, 120px);
+  color: var(--color-brand);
+}
+
+.theta-loader__mark {
+  width: 72px;
+  height: 72px;
+  overflow: visible;
+}
+
+.theta-loader__panel,
+.theta-loader__bar {
+  fill: currentColor;
+  transform-origin: 32px 32px;
+}
+
+.theta-loader__panel {
+  animation: theta-panel 1.8s var(--ease-out-quart, ease-out) infinite;
+}
+
+.theta-loader__bar {
+  animation: theta-bar 1.8s ease-in-out infinite;
+}
+
+.theta-loader__ring {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 7;
+  stroke-linecap: round;
+  stroke-dasharray: 1 1;
+  transform: rotate(-90deg);
+  transform-origin: 32px 32px;
+  animation: theta-ring 1.8s ease-in-out infinite;
+}
+
+.theta-loader__label {
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+@keyframes theta-ring {
+  0% {
+    stroke-dashoffset: 1;
+  }
+  50% {
+    stroke-dashoffset: 0;
+  }
+  100% {
+    stroke-dashoffset: -1;
+  }
+}
+
+@keyframes theta-panel {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.6);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes theta-bar {
+  0%,
+  100% {
+    transform: scaleX(0.35);
+  }
+  50% {
+    transform: scaleX(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Quieto y completo: el texto avisa que está cargando. */
+  .theta-loader__mark * {
+    animation: none !important;
+  }
+  .theta-loader__ring {
+    stroke-dasharray: none;
+  }
+}

@@ -14,7 +14,6 @@ import type { TeamMatchRow } from '@/lib/stats/catalog';
 
 import { ChartCard } from './chart-card';
 import { CHARTS, type ChartContext, type ChartOutput } from './definitions';
-import { SEASON } from '@/lib/season';
 
 const CATEGORIES: Record<string, string> = {
   A: 'Forma y resultados',
@@ -83,7 +82,7 @@ const CLUB_CHART_SOURCE: Record<string, string> = {
   g02: 'Promiedos (tabla anual de la liga)',
   g03: 'Promiedos (partidos de la liga)',
   g19: 'Bzzoiro y ScoutingStats (liga)',
-  g76: `Promiedos (${String(SEASON - 1)} y ${String(SEASON)})`,
+  g76: 'Promiedos (temporada elegida y la anterior)',
   g85: 'Promiedos',
   g86: 'Promiedos',
   g87: 'ScoutingStats',
@@ -93,10 +92,14 @@ const CLUB_CHART_SOURCE: Record<string, string> = {
   g109: 'Predictor propio sobre resultados de Promiedos',
   g110: 'transfermarkt-datasets',
 };
-const sourceOf = (c: ChartDef, isBoca: boolean) =>
+const sourceOf = (c: ChartDef, isBoca: boolean, matchSource: string | null = null) =>
   isBoca
     ? (CHART_SOURCE[c.id] ?? CATEGORY_SOURCE[c.category] ?? 'Promiedos')
-    : (CLUB_CHART_SOURCE[c.id] ?? CLUB_CATEGORY_SOURCE[c.category] ?? 'Promiedos');
+    : // En ligas o temporadas sin Promiedos se cita la fuente que dio los resultados.
+      (CLUB_CHART_SOURCE[c.id] ?? CLUB_CATEGORY_SOURCE[c.category] ?? 'Promiedos').replaceAll(
+        'Promiedos',
+        matchSource ?? 'Promiedos',
+      );
 
 type Venue = 'todos' | 'local' | 'visitante';
 
@@ -463,7 +466,7 @@ export function Landing({ data, charts, season }: { data: LandingData; charts: C
                 id: c.id,
                 number: c.id.slice(1),
                 title: c.title,
-                source: sourceOf(c, data.isBoca),
+                source: sourceOf(c, data.isBoca, data.matchSource),
                 updated,
                 origin: c.origin?.href,
                 originLabel: c.origin?.label,

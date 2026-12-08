@@ -47,8 +47,23 @@ export interface ArchiveLanding {
   tableEvolution: TablePoint[];
   projectionDetail: ProjectionDetail;
   metricSeries: PlayerMatches;
+  /** De dónde salen los resultados de la liga en la temporada elegida, para el pie de los gráficos. */
+  matchSource: string | null;
   updated: string | null;
 }
+
+// Nombre con que se cita cada fuente de resultados (la licencia de Wikipedia pide citarla).
+const SOURCE_NAMES: Record<string, string> = {
+  promiedos: 'Promiedos',
+  wikipedia: 'Wikipedia (CC BY-SA)',
+  comunidadfutve: 'Comunidad FUTVE',
+  ligafutve: 'Liga FUTVE',
+  futbol_argentino_data: 'futbol-argentino-data, de Wikipedia (CC BY-SA)',
+  openfootball: 'OpenFootball (CC0)',
+};
+
+export const sourceNames = (rows: readonly { source?: string | null }[]): string | null =>
+  [...new Set(rows.flatMap((r) => (r.source ? [SOURCE_NAMES[r.source] ?? r.source] : [])))].join(' y ') || null;
 
 const num = z.union([z.number(), z.bigint().transform(Number)]).nullable();
 const text = z.string().nullable();
@@ -222,6 +237,7 @@ export async function getArchiveLanding(
           series.flatMap(({ row }) => (squad.has(row.player_id) ? [row] : [])),
           matches,
         ),
+        matchSource: sourceNames(leagueResults),
         updated,
       },
     };

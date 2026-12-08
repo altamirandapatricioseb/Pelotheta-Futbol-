@@ -37,6 +37,8 @@ export interface Shot {
 // Mismos datos para cualquier club: Boca desde Supabase, el resto desde el archivo abierto (Parquet). Las
 // claves de jugador y de partido son texto: números en Boca, ids de la fuente en el resto.
 export interface LandingData {
+  /** De dónde salen los resultados de la liga (clubes que no son Boca); sin él, Promiedos. */
+  matchSource?: string | null;
   /** Club elegido, para los rótulos («Goles de River Plate»). */
   team: string;
   /** Boca tiene fuentes propias (StrikerAPI, Statshub): solo cambian los pies de fuente. */

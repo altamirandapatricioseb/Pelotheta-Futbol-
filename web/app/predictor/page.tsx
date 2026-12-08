@@ -40,7 +40,7 @@ export default async function PredictorPage() {
           nextRival={data.data.nextRival}
         />
       )}
-      {matches.ok ? <StatsLab analyses={predictorAnalyses(matches.data)} /> : null}
+      <StatsLab analyses={predictorAnalyses(matches.ok ? matches.data : [])} />
     </div>
   );
 }

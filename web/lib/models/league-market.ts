@@ -1,3 +1,5 @@
+import { findByName } from '@/lib/stats/player-match';
+
 // Mercado de la liga para el Ojeador y Valor de cualquier club: jugadores de toda la liga con
 // minutos, estadísticas de temporada con las claves del catálogo y, donde hay, valor y edad.
 
@@ -59,6 +61,11 @@ export function profileStats(profile: Record<string, unknown>): Record<string, n
     const per90 = num(profile[`per90_${field}`]);
     if (per90 !== null && minutes > 0) out[key] = round((per90 * minutes) / 90, 3);
   }
+  // Porcentajes y nota no se suman: si el perfil los trae, van tal cual.
+  for (const key of ['pct_pases', 'pct_duelos', 'calificacion']) {
+    const v = num(profile[key]);
+    if (v !== null) out[key] = v;
+  }
   return out;
 }
 
@@ -116,22 +123,36 @@ export function seasonStats(rows: readonly Record<string, unknown>[]): StatLine[
   });
 }
 
-/** Une estadísticas y valores por (nombre, club): los que solo tienen valor entran sin estadísticas. */
+/**
+ * Une estadísticas y valores por (nombre, club): el nombre igual o, si no, el mismo jugador escrito de otra
+ * forma dentro del club («A. García Basso» y «Agustín García Basso»). Los que solo tienen valor entran sin
+ * estadísticas.
+ */
 export function mergeLeague(
   lines: readonly StatLine[],
   values: readonly { name: string; team: string; position: string | null; age: number | null; value: number | null }[],
   key: (name: string, team: string) => string,
 ): LeaguePlayer[] {
   const byKey = new Map(values.map((v) => [key(v.name, v.team), v]));
-  const seen = new Set<string>();
+  const byTeam = new Map<string, (typeof values)[number][]>();
+  for (const v of values) byTeam.set(key('', v.team), [...(byTeam.get(key('', v.team)) ?? []), v]);
+  const used = new Set<(typeof values)[number]>();
+  // Un valor que tiene su línea con el mismo nombre no se le presta a otro del club.
+  const exactLines = new Set(lines.map((l) => key(l.name, l.team)));
   const out: LeaguePlayer[] = lines.map((l) => {
-    const k = key(l.name, l.team);
-    seen.add(k);
-    const v = byKey.get(k);
+    const exact = byKey.get(key(l.name, l.team));
+    const v =
+      exact ??
+      findByName(
+        (byTeam.get(key('', l.team)) ?? []).filter((x) => !used.has(x) && !exactLines.has(key(x.name, x.team))),
+        l.name,
+        (x) => x.name,
+      );
+    if (v) used.add(v);
     return { ...l, position: l.position ?? v?.position ?? null, age: v?.age ?? null, value: v?.value ?? null };
   });
   for (const v of values) {
-    if (seen.has(key(v.name, v.team))) continue;
+    if (used.has(v)) continue;
     out.push({
       playerId: null,
       name: v.name,

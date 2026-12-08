@@ -3,19 +3,39 @@ import 'server-only';
 import { cache } from 'react';
 
 import type { LeaguePlayer } from '@/lib/compare/compare';
-import { loadClubPlayers, loadLeagueProfiles } from '@/lib/data/archive/players';
+import { loadClubPlayers, loadLeagueProfiles, loadLeagueSheets } from '@/lib/data/archive/players';
+import { loadClub } from '@/lib/data/archive/team';
 import { getCatalog, numericStats } from '@/lib/data/catalog';
-import { LEAGUE_NAMES } from '@/lib/data/parquet';
+import { getClubContext, LEAGUE_NAMES, nameMatcher } from '@/lib/data/parquet';
 import { getTeamMatches } from '@/lib/data/team';
+import { SEASON } from '@/lib/season';
 import type { SelectedTeam } from '@/lib/selected-team';
 import type { PlayerRow, TeamMatchRow } from '@/lib/stats/catalog';
-import { clubLines, leagueRows, masterRows, type PlayerLine } from '@/lib/stats/player-match';
+import {
+  clubLines,
+  competitionOptions,
+  DEFAULT_RATES,
+  leagueGoalsPerTeam,
+  leagueRows,
+  leagueSheetRows,
+  masterRows,
+  withPotential,
+  withSeries,
+  withSquad,
+  type LeagueRates,
+  type PlayerLine,
+  type SquadRow,
+  type TeamSide,
+} from '@/lib/stats/player-match';
+import { goalMinutes } from '@/lib/stats/team-rows';
 import { createApiClient } from '@/lib/supabase/server';
 
 export interface CompetitionOption {
   code: string;
   name: string;
   matches: number;
+  /** false: el club la jugó pero ninguna fuente abierta publica sus datos por jugador. */
+  withPlayers: boolean;
 }
 
 // PEL-DB-001: Supabase (Boca); PEL-ARC-001: el archivo abierto en Parquet (el resto de los clubes).
@@ -39,6 +59,50 @@ export interface ClubPlayerData {
   projection: Record<string, Record<string, number>>;
   /** Liga del club (no copa), para ordenar las competiciones. */
   league: string | null;
+  /** Plantel publicado (dorsal, altura, nacionalidad, edad). */
+  squad: SquadRow[];
+  /** Goles por equipo y partido de la liga y exponente pitagórico, para EWA y ELA. */
+  rates: LeagueRates;
+  /** De dónde salen las filas, para la «Fuente» de la tabla. */
+  sources: string[];
+}
+
+/** Nombre de la liga del club (Boca incluido) para los textos; null si el archivo no la conoce. */
+export async function getLeagueName(team: SelectedTeam): Promise<string | null> {
+  try {
+    const ctx = await getClubContext(team.uid);
+    const league = ctx.ok ? ctx.data?.league : null;
+    return league ? (LEAGUE_NAMES[league] ?? league) : null;
+  } catch {
+    return null; // sin archivo, los textos dicen «la liga»
+  }
+}
+
+/** Partidos del club con los minutos de los goles (`league_result`), para lo que pasó con cada uno en cancha. */
+async function sidesByDate(team: SelectedTeam, matches: readonly TeamMatchRow[]): Promise<Map<string, TeamSide>> {
+  const club = await loadClub(team.uid);
+  const minutes = new Map<string, { minutesFor: number[]; minutesAgainst: number[] }>();
+  for (const { row } of club?.results ?? []) {
+    const home = club?.isMine(row.home_team) ?? false;
+    if (!home && !club?.isMine(row.away_team)) continue;
+    const [own, rival] = home
+      ? [row.home_goal_minutes, row.away_goal_minutes]
+      : [row.away_goal_minutes, row.home_goal_minutes];
+    minutes.set(row.match_date, { minutesFor: goalMinutes(own), minutesAgainst: goalMinutes(rival) });
+  }
+  return new Map(matches.map((m) => [m.date, { ...m, ...minutes.get(m.date) }]));
+}
+
+/** L de la temporada en curso (partidos de la liga del club) y x de la tabla anual. */
+async function leagueRates(team: SelectedTeam): Promise<LeagueRates> {
+  const club = await loadClub(team.uid);
+  if (!club) return DEFAULT_RATES;
+  const games = club.results.flatMap(({ row, league }) =>
+    league === club.ctx.league && row.match_date >= String(SEASON) && row.home_goals !== null && row.away_goals !== null
+      ? [{ homeGoals: row.home_goals, awayGoals: row.away_goals }]
+      : [],
+  );
+  return { leagueGoals: leagueGoalsPerTeam(games), x: club.x };
 }
 
 /**
@@ -50,11 +114,19 @@ export const getClubPlayerData = cache(async (team: SelectedTeam): Promise<ClubP
   const [club, matches] = await Promise.all([loadClubPlayers(team.uid), getTeamMatches(team)]);
   if (!club) return null;
   const teamMatches = matches.ok ? matches.data : [];
+  const [sides, rates] = await Promise.all([sidesByDate(team, teamMatches), leagueRates(team)]);
   return {
-    lines: clubLines(club, new Map(teamMatches.map((m) => [m.date, m]))),
+    lines: withSeries(clubLines(club, sides), club.series),
     matches: teamMatches,
     projection: club.projection,
     league: club.ctx.league,
+    squad: club.squad,
+    rates,
+    sources: [
+      ...(club.sheets.length ? ['planillas de Promiedos'] : []),
+      ...(club.raw.length ? ['estadísticas por partido de Bzzoiro o ScoutingStats'] : []),
+      ...(club.profiles.length ? ['perfiles de temporada de Bzzoiro o ScoutingStats'] : []),
+    ],
   };
 });
 
@@ -64,10 +136,13 @@ export async function getPlayerMaster(team: SelectedTeam, competitionCode: strin
     try {
       const [data, catalog] = await Promise.all([getClubPlayerData(team), getCatalog('player')]);
       if (!catalog.ok) return catalog;
-      return {
-        ok: true,
-        data: data ? masterRows(data.lines, data.matches, catalog.data, competitionCode, data.projection) : [],
-      };
+      if (!data) return { ok: true, data: [] };
+      const rows = withSquad(
+        masterRows(data.lines, data.matches, catalog.data, competitionCode, data.projection, data.rates),
+        data.squad,
+      );
+      // La proyección entra solo en 'todas' (como en Boca): ahí el respaldo del Potencial β.
+      return { ok: true, data: competitionCode === 'todas' ? withPotential(rows) : rows };
     } catch (cause) {
       return archiveFail(cause);
     }
@@ -108,15 +183,27 @@ export async function getPlayerMaster(team: SelectedTeam, competitionCode: strin
 }
 
 /**
- * Jugadores con perfil de la liga del club (cualquier club, Boca incluido), con las mismas claves de la
- * tabla maestra: la referencia opcional «su línea en la liga» y los otros jugadores de Comparar. [] si
- * la liga no tiene perfiles.
+ * Jugadores de la liga del club (cualquier club, Boca incluido), con las mismas claves de la tabla
+ * maestra: la referencia opcional «su línea en la liga» y los otros jugadores de Comparar. De los
+ * perfiles de temporada; si la liga no los publica, de las planillas de todos sus clubes. [] sin ninguno.
  */
 export async function getLeagueReference(team: SelectedTeam): Promise<DataResult<LeaguePlayer[]>> {
   try {
     const [league, catalog] = await Promise.all([loadLeagueProfiles(team.uid), getCatalog('player')]);
     if (!catalog.ok) return catalog;
-    return { ok: true, data: league ? leagueRows(league.profiles, catalog.data, league.isOwn) : [] };
+    if (!league) return { ok: true, data: [] };
+    if (league.profiles.length) return { ok: true, data: leagueRows(league.profiles, catalog.data, league.isOwn) };
+    const [sheets, ctx] = await Promise.all([loadLeagueSheets(team.uid), getClubContext(team.uid)]);
+    const code = ctx.ok ? ctx.data?.league : null;
+    const isOwn = nameMatcher(ctx.ok ? (ctx.data?.names ?? []) : []);
+    return {
+      ok: true,
+      data: leagueSheetRows(
+        sheets.filter((s) => s.competitionCode === code),
+        catalog.data,
+        isOwn,
+      ),
+    };
   } catch (cause) {
     return archiveFail(cause);
   }
@@ -128,24 +215,7 @@ export async function getCompetitions(team: SelectedTeam): Promise<DataResult<Co
     try {
       const data = await getClubPlayerData(team);
       if (!data) return { ok: true, data: [] };
-      // Las competiciones con datos de jugadores (código de liga). Partidos: los del club en Equipo (que
-      // separa los torneos: `<liga>-apertura`); si no hay, los días con planilla o los del perfil.
-      const days = new Map<string, Set<string>>();
-      for (const l of data.lines) {
-        const set = days.get(l.competitionCode) ?? new Set<string>();
-        if (l.date !== null) set.add(l.date);
-        days.set(l.competitionCode, set);
-      }
-      const played = (code: string) =>
-        data.matches.filter((m) => m.competitionCode === code || m.competitionCode.startsWith(`${code}-`)).length ||
-        days.get(code)?.size ||
-        Math.max(0, ...data.lines.filter((l) => l.competitionCode === code).map((l) => l.stats.appearances ?? 0));
-      return {
-        ok: true,
-        data: [...days.keys()]
-          .map((code) => ({ code, name: LEAGUE_NAMES[code] ?? code, matches: played(code) }))
-          .toSorted((a, b) => Number(b.code === data.league) - Number(a.code === data.league) || b.matches - a.matches),
-      };
+      return { ok: true, data: competitionOptions(data.lines, data.matches, data.league, LEAGUE_NAMES) };
     } catch (cause) {
       return archiveFail(cause);
     }
@@ -160,7 +230,9 @@ export async function getCompetitions(team: SelectedTeam): Promise<DataResult<Co
     return {
       ok: true,
       data: data.flatMap((r) =>
-        r.code === null || r.name_es === null ? [] : [{ code: r.code, name: r.name_es, matches: r.matches ?? 0 }],
+        r.code === null || r.name_es === null
+          ? []
+          : [{ code: r.code, name: r.name_es, matches: r.matches ?? 0, withPlayers: true }],
       ),
     };
   } catch (cause) {

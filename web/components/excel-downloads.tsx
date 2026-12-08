@@ -12,21 +12,22 @@ export function bookFile(code: string): string {
 /**
  * «Descargar Excel» (sección 10). Boca: los libros que arma el pipeline con gráficos nativos, hojas
  * interactivas (Comparador y Dispersión) y una hoja por gráfico, uno global y uno por competición,
- * en el bucket público `exports` de Supabase Storage. El resto de los clubes: el libro que se arma a
- * pedido con lo mismo que muestran sus interfaces (`/club/<club>/excel`).
+ * en el bucket público `exports` de Supabase Storage. El resto de los clubes: los mismos libros (global y
+ * por competición) armados a pedido con lo que muestran sus interfaces (`/club/<club>/excel?comp=`).
  */
 export async function ExcelDownloads({ team }: { team: SelectedTeam }) {
   const env = readPublicEnv();
   const base = `${env.NEXT_PUBLIC_SUPABASE_URL.replace(/\/$/, '')}/storage/v1/object/public/exports`;
-  const competitions = team.isBoca ? await getCompetitions(team) : null;
-  const books = team.isBoca
-    ? [
-        { href: `${base}/${bookFile('todas')}`, name: 'Todas las competiciones' },
-        ...(competitions?.ok
-          ? competitions.data.map((c) => ({ href: `${base}/${bookFile(c.code)}`, name: c.name }))
-          : []),
-      ]
-    : [{ href: `/club/${team.uid}/excel`, name: 'Todas las competiciones' }];
+  // Mismo menú para todos: el global y uno por competición. Boca baja los del pipeline; el resto, los de la route.
+  const href = (code: string) =>
+    team.isBoca
+      ? `${base}/${bookFile(code)}`
+      : `/club/${team.uid}/excel${code === 'todas' ? '' : `?comp=${encodeURIComponent(code)}`}`;
+  const competitions = await getCompetitions(team);
+  const books = [
+    { href: href('todas'), name: 'Todas las competiciones' },
+    ...(competitions.ok ? competitions.data.map((c) => ({ href: href(c.code), name: c.name })) : []),
+  ];
   return (
     <details className="downloads">
       <summary className="chip focus-ring">
@@ -38,7 +39,7 @@ export async function ExcelDownloads({ team }: { team: SelectedTeam }) {
         <p className="text-xs text-muted">
           {team.isBoca
             ? 'Libros con gráficos nativos, Comparador y Dispersión interactivos. Se actualizan con cada carga de datos.'
-            : `Libro de ${team.name} con partidos, estadísticas, jugadores, posiciones y modelos. Se arma con los datos de hoy.`}
+            : `Libros de ${team.name}, global y por competición: partidos, tabla maestra, catálogo, comparación, percentiles, posiciones y modelos. Se arman con los datos de hoy.`}
         </p>
         <ul>
           {books.map((b) => (

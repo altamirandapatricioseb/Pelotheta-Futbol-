@@ -3,9 +3,12 @@ import 'server-only';
 import type { LeaguePlayer, PlayerPosition } from '@/lib/compare/compare';
 import { getCatalog } from '@/lib/data/catalog';
 import { getPlayerPositions } from '@/lib/data/compare';
+import { getClubConclusions } from '@/lib/data/conclusions';
+import { LEAGUE_NAMES } from '@/lib/data/parquet';
 import {
   archiveFail,
   getClubPlayerData,
+  getLeagueName,
   getLeagueReference,
   getPlayerMaster,
   type DataResult,
@@ -22,14 +25,15 @@ function fail(cause: unknown): { ok: false; code: 'PEL-DB-001'; detail: string }
 }
 
 export interface PlayerMatch {
-  /** Número en Boca; id del partido en su fuente en el resto de los clubes. */
-  matchId: Id;
+  /** Número en Boca; id del partido en su fuente en el resto de los clubes; null si el archivo no tiene el partido. */
+  matchId: Id | null;
   date: string;
-  opponent: string;
+  /** null: un partido de copa con planilla pero sin la fila del partido (rival y marcador desconocidos). */
+  opponent: string | null;
   competition: string;
-  home: boolean;
-  goalsFor: number;
-  goalsAgainst: number;
+  home: boolean | null;
+  goalsFor: number | null;
+  goalsAgainst: number | null;
   started: boolean | null;
   minuteIn: number | null;
   minuteOut: number | null;
@@ -47,24 +51,29 @@ export interface PlayerDetail {
   catalog: StatDef[];
   conclusions: Conclusion[];
   matches: PlayerMatch[];
-  /** Perfiles de la liga del club, para el percentil contra su línea en la liga ([] si no hay). */
+  /** Jugadores de la liga del club, para el percentil contra su línea en la liga ([] si no hay). */
   league: LeaguePlayer[];
+  /** Nombre de la liga del club, para los textos; null si no se conoce. */
+  leagueName: string | null;
 }
 
 const SERIES = ['calificacion', 'goles', 'asistencias'] as const;
 
 /**
  * La ficha de un jugador de otro club, desde el archivo: sus partidos son sus filas cruzadas por fecha con
- * los partidos del club. Sin minutos de entrada y salida ni conclusiones (son cálculos solo de Boca).
+ * los partidos del club (los de copa sin fila de partido quedan con rival y marcador vacíos), y sus
+ * conclusiones, las del club calculadas con las mismas reglas que Boca.
  */
 async function clubPlayerDetail(team: SelectedTeam, playerId: Id): Promise<DataResult<PlayerDetail> | null> {
   try {
-    const [squad, catalog, positions, data, league] = await Promise.all([
+    const [squad, catalog, positions, data, league, conclusions, leagueName] = await Promise.all([
       getPlayerMaster(team, 'todas'),
       getCatalog('player'),
       getPlayerPositions(team),
       getClubPlayerData(team),
       getLeagueReference(team),
+      getClubConclusions(team),
+      getLeagueName(team),
     ]);
     if (!squad.ok) return squad;
     if (!catalog.ok) return catalog;
@@ -74,27 +83,26 @@ async function clubPlayerDetail(team: SelectedTeam, playerId: Id): Promise<DataR
     const byDate = new Map(data.matches.map((m) => [m.date, m]));
     const matches = data.lines
       .flatMap((l): PlayerMatch[] => {
-        const m = l.playerId === playerId && l.date !== null ? byDate.get(l.date) : undefined;
-        return m
-          ? [
-              {
-                matchId: m.matchId,
-                date: m.date,
-                opponent: m.opponent,
-                competition: m.competitionName,
-                home: m.home,
-                goalsFor: m.goalsFor,
-                goalsAgainst: m.goalsAgainst,
-                started: l.started,
-                minuteIn: null,
-                minuteOut: null,
-                minutes: l.stats.minutes ?? null,
-                rating: l.stats.rating ?? null,
-                goals: l.stats.goals ?? null,
-                assists: l.stats.assists ?? null,
-              },
-            ]
-          : [];
+        if (l.playerId !== playerId || l.date === null) return [];
+        const m = byDate.get(l.date);
+        return [
+          {
+            matchId: m?.matchId ?? null,
+            date: l.date,
+            opponent: m?.opponent ?? null,
+            competition: m?.competitionName ?? LEAGUE_NAMES[l.competitionCode] ?? l.competitionCode,
+            home: m?.home ?? null,
+            goalsFor: m?.goalsFor ?? null,
+            goalsAgainst: m?.goalsAgainst ?? null,
+            started: l.started,
+            minuteIn: l.minuteIn ?? null,
+            minuteOut: l.minuteOut ?? null,
+            minutes: l.stats.minutes ?? null,
+            rating: l.stats.rating ?? null,
+            goals: l.stats.goals ?? null,
+            assists: l.stats.assists ?? null,
+          },
+        ];
       })
       .toSorted((a, b) => b.date.localeCompare(a.date));
     return {
@@ -104,9 +112,10 @@ async function clubPlayerDetail(team: SelectedTeam, playerId: Id): Promise<DataR
         squad: squad.data,
         positions: positions.data,
         catalog: catalog.data,
-        conclusions: [],
+        conclusions: conclusions.filter((c) => String(c.entityId) === String(playerId)),
         matches,
         league: league.ok ? league.data : [],
+        leagueName,
       },
     };
   } catch (cause) {
@@ -120,12 +129,13 @@ export async function getPlayerDetail(team: SelectedTeam, playerId: Id): Promise
   if (typeof playerId !== 'number') return null;
   try {
     const api = createApiClient();
-    const [squad, catalog, positions, matches, league, concl, lineup, ...series] = await Promise.all([
+    const [squad, catalog, positions, matches, league, leagueName, concl, lineup, ...series] = await Promise.all([
       getPlayerMaster(team, 'todas'),
       getCatalog('player'),
       getPlayerPositions(team),
       getTeamMatches(team),
       getLeagueReference(team),
+      getLeagueName(team),
       api
         .from('conclusion')
         .select(
@@ -219,6 +229,7 @@ export async function getPlayerDetail(team: SelectedTeam, playerId: Id): Promise
         ),
         matches: played,
         league: league.ok ? league.data : [],
+        leagueName,
       },
     };
   } catch (cause) {

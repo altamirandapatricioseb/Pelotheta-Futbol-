@@ -22,6 +22,19 @@ export interface SituLine {
   goals: number;
   assists: number;
   booked: boolean;
+  /** Minuto en que entró desde el banco; null si fue titular o la fuente no lo da. */
+  minuteIn?: number | null;
+}
+
+/** Incidencia del partido (Promiedos): `mine` es del equipo (en los goles, a quién suma). */
+export interface SituEvent {
+  kind: string;
+  minute: number;
+  /** Minutos de descuento (45+2 → minute 45, added 2). */
+  added: number;
+  /** 1 y 2 los tiempos, 3 y 4 el alargue, 5 los penales. */
+  period: number;
+  mine: boolean;
 }
 
 export interface SituMatch {
@@ -43,6 +56,11 @@ export interface SituMatch {
   /** Expulsados de cada lado (sin minuto); null si la fuente no lo dice. */
   reds: { for: number; against: number } | null;
   lineup: SituLine[] | null;
+  /** Incidencias; null si la liga no las publica. */
+  events?: SituEvent[] | null;
+  /** Hora local de inicio («21:30»). */
+  kickoff?: string | null;
+  formation?: string | null;
 }
 
 export interface SituContext {
@@ -52,8 +70,6 @@ export interface SituContext {
   tableSize: number;
   /** Tercio de goles recibidos por partido en la liga: 1 = recibe pocos. */
   conceded: Map<string, number>;
-  /** Elo propio actual (solo Argentina). */
-  elo: Map<string, number>;
   /** Amarillas por partido de cada árbitro en la liga. */
   refereeYellows: Map<string, number>;
 }
@@ -76,12 +92,19 @@ export const WHY = {
   referee: 'La liga no publica los árbitros en el archivo abierto',
   lineup: 'La liga no publica alineaciones en el archivo abierto',
   table: 'La liga no tiene tabla anual en el archivo abierto',
-  elo: 'El Elo propio solo se calcula para la Liga Profesional argentina',
+  elo: 'La liga no tiene resultados para calcular el Elo del rival en el archivo abierto',
   cups: 'El archivo abierto no trae partidos de copa del club',
+  advanced: 'El archivo abierto no publica esa estadística del partido: sale del detalle por jugador',
+  events: 'La liga no publica las incidencias del partido (penales, tarjetas, cambios) en el archivo abierto',
+  added: 'La liga no publica el descuento de cada gol en el archivo abierto',
+  goalType: 'La fuente abierta no dice de qué jugada salió cada gol',
+  kickoff: 'La liga no publica la hora de los partidos en el archivo abierto',
+  formation: 'La liga no publica la formación de los equipos en el archivo abierto',
+  centerBacks: 'Las alineaciones del archivo abierto no distinguen centrales de laterales',
 };
 
-/** Tarjetas que en los clubes salen de un dato aproximado (Elo actual, cambios por minutos jugados). */
-export const ESTIMATED = new Set(['s091', 's120', 's121', 's122']);
+const GOAL_KINDS = new Set(['gol', 'penal', 'gol_en_contra']);
+const RED_KINDS = new Set(['roja', 'segunda_amarilla']);
 
 const BANDS = ['0-15', '16-30', '31-45+', '46-60', '61-75', '76-90+'];
 const DAYS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
@@ -167,11 +190,13 @@ const byCountThenName = (count: Map<string, number>) =>
 export function situationMembers(
   all: readonly SituMatch[],
   ctx: SituContext,
-): { members: Member[]; missing: Map<string, string>; computed: Set<string> } {
+): { members: Member[]; missing: Map<string, string>; computed: Set<string>; estimated: Set<string> } {
   const ms = all.toSorted((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
   const members: Member[] = [];
   const missing = new Map<string, string>();
   const computed = new Set<string>();
+  // Tarjetas que en este club salen de un dato aproximado (minuto del cambio por minutos jugados).
+  const estimated = new Set<string>();
   type Emit = (param: string, order: number, m: SituMatch | undefined) => void;
   const card = (id: string, why: string | null, run: (emit: Emit) => void) => {
     if (why !== null) {
@@ -280,6 +305,16 @@ export function situationMembers(
   };
   sideGoals('s012', (minute) => minute >= 81);
   sideGoals('s013', (minute) => minute <= 10);
+  const evented = ms.filter((m) => m.events);
+  const anyEvent = need(most(evented), WHY.events);
+  card('s014', anyEvent === null ? null : WHY.added, (emit) => {
+    for (const m of evented) {
+      for (const mine of [true, false]) {
+        const late = m.events?.some((e) => GOAL_KINDS.has(e.kind) && e.mine === mine && e.added > 0 && e.period <= 2);
+        if (late) emit(mine ? 'A favor' : 'En contra', mine ? 1 : 2, m);
+      }
+    }
+  });
   card('s132', anyTimed, (emit) => {
     for (const m of timed) {
       const f = firstScorer(m);
@@ -360,8 +395,8 @@ export function situationMembers(
   });
 
   // --- C a G. Estadísticas del partido (Promiedos) ---
-  const atLeast = (id: string, key: string, ts: number[], label: string) => {
-    card(id, need(has(key), WHY.stat), (emit) => {
+  const atLeast = (id: string, key: string, ts: number[], label: string, why = WHY.stat) => {
+    card(id, need(has(key), why), (emit) => {
       for (const m of ms) {
         const v = m.stats[key];
         if (v === undefined) continue;
@@ -437,6 +472,157 @@ export function situationMembers(
         emit(s <= 3 ? '3 o menos al arco' : '6 o más al arco', s <= 3 ? 1 : 2, m);
     }
   });
+
+  // Estadísticas avanzadas del partido (crudo privado sumado por equipo), como sql/situational/c_ a f_.
+  const ADV = WHY.advanced;
+  const dec = (t: number) => t.toFixed(1).replace('.', ',');
+  card('s032', need(has('xg'), ADV), (emit) => {
+    for (const m of ms) {
+      [1.5, 2].forEach((t, i) => {
+        if ((m.stats.xg ?? -Infinity) >= t) emit(`xG ${dec(t)} o más`, i + 1, m);
+      });
+    }
+  });
+  card('s033', need(has('xg_against'), ADV), (emit) => {
+    for (const m of ms) {
+      [1, 1.5].forEach((t, i) => {
+        if ((m.stats.xg_against ?? -Infinity) >= t) emit(`xG en contra ${dec(t)} o más`, i + 1, m);
+      });
+    }
+  });
+  card('s034', need(has('xg') && has('xg_against'), ADV), (emit) => {
+    for (const m of ms) {
+      const p = pair(m, 'xg', 'xg_against');
+      if (!p) continue;
+      const [xg = 0, against = 0] = p;
+      if (xg > against && m.gf <= m.ga) emit('Más xG y no ganó', 1, m);
+      else if (xg < against && m.gf > m.ga) emit('Menos xG y ganó', 2, m);
+    }
+  });
+  card('s035', need(has('xg'), ADV), (emit) => {
+    ms.forEach((m, i) => {
+      const xg = m.stats.xg;
+      if (xg === undefined || Math.abs(m.gf - xg) < 1) return;
+      const over = m.gf - xg >= 1;
+      emit(over ? 'Después de goles − xG ≥ 1' : 'Después de goles − xG ≤ −1', over ? 1 : 2, next(i));
+    });
+  });
+  atLeast('s038', 'shots_blocked', [3, 5], 'bloqueados', ADV);
+  card('s039', need(has('shots_inside_box') && has('shots_total'), ADV), (emit) => {
+    for (const m of ms) {
+      const p = pair(m, 'shots_inside_box', 'shots_total');
+      if (!p || (p[1] ?? 0) <= 0) continue;
+      const e = (p[0] ?? 0) / (p[1] ?? 1);
+      const k = e >= 0.7 ? 1 : e >= 0.5 ? 2 : 3;
+      emit(['70 % o más dentro del área', '50 a 70 %', 'Menos de 50 %'][k - 1] ?? '', k, m);
+    }
+  });
+  atLeast('s040', 'key_passes', [6, 10], 'pases clave', ADV);
+  card('s042', need(has('pass_accuracy_pct'), ADV), (emit) => {
+    for (const m of ms) {
+      const p = m.stats.pass_accuracy_pct;
+      if (p !== undefined && (p >= 85 || p <= 75)) emit(p >= 85 ? '85 % o más' : '75 % o menos', p >= 85 ? 1 : 2, m);
+    }
+  });
+  atLeast('s045', 'possession_lost_players', [130, 150], 'pérdidas', ADV);
+  // PPDA: pases del rival por acción defensiva (o el valor ya calculado por la fuente).
+  const ppdaOf = (m: SituMatch) => {
+    const p = pair(m, 'passes_against', 'defensive_actions_ppda');
+    return p && (p[1] ?? 0) > 0 ? (p[0] ?? 0) / (p[1] ?? 1) : (m.stats.ppda ?? null);
+  };
+  card(
+    's047',
+    need(
+      ms.some((m) => ppdaOf(m) !== null),
+      ADV,
+    ),
+    (emit) => {
+      for (const m of ms) {
+        const v = ppdaOf(m);
+        if (v !== null && (v < 8 || v > 12))
+          emit(v < 8 ? 'PPDA menor a 8 (presión alta)' : 'PPDA mayor a 12 (presión baja)', v < 8 ? 1 : 2, m);
+      }
+    },
+  );
+  card('s049', need(has('crosses') || has('goals_header'), ADV), (emit) => {
+    for (const m of ms) {
+      [20, 30].forEach((t, i) => {
+        if ((m.stats.crosses ?? -Infinity) >= t) emit(`${String(t)} o más centros`, i + 1, m);
+      });
+      if ((m.stats.goals_header ?? 0) >= 1) emit('Con gol de cabeza', 3, m);
+    }
+  });
+  card('s050', need(has('possession_pct') && has('xg'), ADV), (emit) => {
+    for (const m of ms) {
+      const p = pair(m, 'possession_pct', 'xg');
+      if (p && (p[0] ?? 0) > 55 && (p[1] ?? 0) < 1) emit('Posesión > 55 % y xG < 1', 1, m);
+    }
+  });
+  card('s053', need(has('xg_against'), ADV), (emit) => {
+    for (const m of ms) {
+      const x = m.stats.xg_against;
+      if (x !== undefined && (x <= 0.8 || x >= 2))
+        emit(x <= 0.8 ? 'xG en contra 0,8 o menos' : 'xG en contra 2 o más', x <= 0.8 ? 1 : 2, m);
+    }
+  });
+  card('s054', need(has('xg_against'), ADV), (emit) => {
+    for (const m of ms) {
+      const x = m.stats.xg_against;
+      if (x !== undefined && m.ga - x > 1) emit('Goles recibidos − xG > 1', 1, m);
+    }
+  });
+  atLeast('s055', 'saves', [4, 6], 'atajadas', ADV);
+  card('s056', need(has('tackles') || has('interceptions'), ADV), (emit) => {
+    for (const m of ms) {
+      if ((m.stats.tackles ?? 0) >= 20) emit('20 o más entradas', 1, m);
+      if ((m.stats.interceptions ?? 0) >= 10) emit('10 o más intercepciones', 2, m);
+    }
+  });
+  atLeast('s057', 'clearances', [25, 35], 'despejes', ADV);
+
+  // Pelota parada y penales: tipo de gol (remates del crudo) e incidencias (Promiedos).
+  card('s063', need(has('goals_corner'), WHY.goalType), (emit) => {
+    for (const m of ms) {
+      if ((m.stats.goals_corner ?? 0) >= 1) emit('Gol de córner a favor', 1, m);
+      if ((m.stats.goals_corner_against ?? 0) >= 1) emit('Gol de córner en contra', 2, m);
+    }
+  });
+  card('s067', need(has('goals_free_kick') || has('goals_set_piece'), WHY.goalType), (emit) => {
+    const rows: [string, string][] = [
+      ['goals_free_kick', 'Gol de tiro libre a favor'],
+      ['goals_free_kick_against', 'Gol de tiro libre en contra'],
+      ['goals_set_piece', 'Gol de pelota parada a favor'],
+      ['goals_set_piece_against', 'Gol de pelota parada en contra'],
+    ];
+    for (const m of ms) {
+      rows.forEach(([key, label], i) => {
+        if ((m.stats[key] ?? 0) >= 1) emit(label, i + 1, m);
+      });
+    }
+  });
+  const penalties = need(has('penalties_attempted'), WHY.events);
+  const pen = (m: SituMatch) => m.stats.penalties_attempted;
+  card('s064', penalties, (emit) => {
+    for (const m of ms) {
+      const n = pen(m);
+      if (n === undefined || n < 1) continue;
+      const ok = (m.stats.penalties_scored ?? 0) >= n;
+      emit(ok ? 'Penal convertido' : 'Con algún penal fallado', ok ? 1 : 2, m);
+    }
+  });
+  card('s065', penalties, (emit) => {
+    for (const m of ms) if ((m.stats.penalties_attempted_against ?? 0) >= 1) emit('Con penal en contra', 1, m);
+  });
+  card('s066', penalties, (emit) => {
+    for (const m of ms) if ((pen(m) ?? 0) > (m.stats.penalties_scored ?? 0)) emit('Falló un penal', 1, m);
+  });
+  card('s075', penalties, (emit) => {
+    for (const m of ms) {
+      if ((pen(m) ?? 0) >= 1) emit('Penal a favor', 1, m);
+      if ((m.stats.penalties_attempted_against ?? 0) >= 1) emit('Penal en contra', 2, m);
+    }
+  });
+
   for (const [id, mine] of [
     ['s127', true],
     ['s060', false],
@@ -449,17 +635,24 @@ export function situationMembers(
   atLeast('s062', 'corners_against', [5, 8], 'córners en contra');
   atLeast('s069', 'offsides_against', [3, 5], 'offsides del rival');
   atLeast('s070', 'fouls_against', [15, 20], 'faltas recibidas');
-  // s071 y s072 sin minuto: la fuente abierta da cuántas rojas, no cuándo.
-  const reds = need(
-    ms.some((m) => m.reds),
-    WHY.reds,
-  );
-  card('s071', reds, (emit) => {
-    for (const m of ms) if ((m.reds?.against ?? 0) > 0) emit('Con expulsión', 1, m);
-  });
-  card('s072', reds, (emit) => {
-    for (const m of ms) if ((m.reds?.for ?? 0) > 0) emit('Con expulsión', 1, m);
-  });
+  // s071 y s072 por minuto con las incidencias; sin ellas, la planilla dice cuántas rojas pero no cuándo.
+  const reds = need(anyEvent === null || ms.some((m) => m.reds), WHY.reds);
+  for (const [id, mine] of [
+    ['s071', false],
+    ['s072', true],
+  ] as const) {
+    card(id, reds, (emit) => {
+      for (const m of ms) {
+        if (anyEvent === null) {
+          const at = (m.events ?? []).filter((e) => RED_KINDS.has(e.kind) && e.mine === mine).map((e) => e.minute);
+          if (!at.length) continue;
+          const first = Math.min(...at);
+          const k = first <= 45 ? 1 : first <= 70 ? 2 : 3;
+          emit(["Hasta el 45'", "Del 46' al 70'", "Desde el 71'"][k - 1] ?? '', k, m);
+        } else if (((mine ? m.reds?.for : m.reds?.against) ?? 0) > 0) emit('Con expulsión', 1, m);
+      }
+    });
+  }
   atLeast('s073', 'yellow_cards', [3, 5], 'amarillas');
   atLeast('s074', 'fouls', [15, 20], 'faltas');
   atLeast('s080', 'yellow_cards_against', [3, 5], 'amarillas del rival');
@@ -537,6 +730,14 @@ export function situationMembers(
       emit(DAYS[dow - 1] ?? '', dow, m);
     }
   });
+  // s087 con la hora local del partido (la de Buenos Aires para Boca).
+  const kicked = ms.filter((m) => m.kickoff);
+  card('s087', need(kicked.length > 0, WHY.kickoff), (emit) => {
+    for (const m of kicked) {
+      const hour = Number(m.kickoff?.slice(0, 2));
+      if (Number.isFinite(hour)) emit(hour < 18 ? 'Tarde (antes de las 18)' : 'Noche (18 o más)', hour < 18 ? 1 : 2, m);
+    }
+  });
   card('s088', null, (emit) => {
     for (const m of ms) {
       const month = Number(m.date.slice(5, 7));
@@ -554,10 +755,20 @@ export function situationMembers(
       });
     }
   });
-  card('s091', need(ctx.elo.size > 0, WHY.elo), (emit) => {
+  // s090: sin lista de clásicos por club, los grandes son los 5 primeros de la tabla anual de la liga (en
+  // liga y copas, como Boca; el rival de otra liga no tiene puesto).
+  card('s090', need(ctx.rank.size > 0, WHY.table), (emit) => {
+    for (const m of ms) {
+      const r = ctx.rank.get(nameKey(m.opponent));
+      if (r === undefined) continue;
+      emit(r <= 5 ? 'Grandes (los 5 primeros de la tabla anual)' : 'Resto', r <= 5 ? 1 : 2, m);
+    }
+  });
+  // Elo del rival antes de cada partido (`eq_elo_rival`, la misma clave que usa Boca).
+  card('s091', need(has('eq_elo_rival'), WHY.elo), (emit) => {
     const rated = ms
-      .filter((m) => ctx.elo.has(nameKey(m.opponent)))
-      .toSorted((a, b) => (ctx.elo.get(nameKey(a.opponent)) ?? 0) - (ctx.elo.get(nameKey(b.opponent)) ?? 0));
+      .filter((m) => m.stats.eq_elo_rival !== undefined)
+      .toSorted((a, b) => (a.stats.eq_elo_rival ?? 0) - (b.stats.eq_elo_rival ?? 0));
     const q = ntile(rated.length, 4);
     const labels = ['Cuartil 1 (los más débiles)', 'Cuartil 2', 'Cuartil 3', 'Cuartil 4 (los más fuertes)'];
     rated.forEach((m, i) => {
@@ -724,6 +935,15 @@ export function situationMembers(
     );
     for (const m of lined) for (const l of keepers(m)) emit(l.name, rank.get(l.name) ?? 0, m);
   });
+  card('s115', WHY.centerBacks, () => undefined);
+  const formed = ms.filter((m) => m.formation);
+  card('s118', need(formed.length > 0, WHY.formation), (emit) => {
+    const rank = denseRank(
+      formed.toSorted((a, b) => (a.formation ?? '').localeCompare(b.formation ?? '')),
+      (m) => m.formation ?? '',
+    );
+    for (const m of formed) emit(m.formation ?? '', rank.get(m.formation ?? '') ?? 0, m);
+  });
   card('s116', anyLine, (emit) => {
     for (const m of lined) {
       const ages = (m.lineup ?? []).flatMap((l) => (l.started && l.age !== null ? [l.age] : []));
@@ -745,12 +965,18 @@ export function situationMembers(
       emit(['0 o 1 cambio', '2 o 3 cambios', '4 o más cambios'][k - 1] ?? '', k, m);
     });
   });
-  // Minuto de cada cambio: 90 menos los minutos del que entró (la fuente no da el minuto exacto).
-  const subs = (m: SituMatch) =>
-    (m.lineup ?? []).flatMap((l) => (!l.started && (l.minutes ?? 0) > 0 ? [90 - (l.minutes ?? 0)] : []));
+  // Minuto de cada cambio: de las incidencias o del minuto de entrada; si no, 90 menos los minutos del que
+  // entró (aproximado: la tarjeta queda como estimada).
+  const subs = (m: SituMatch, id: string) => {
+    const timed = (m.events ?? []).filter((e) => e.kind === 'cambio' && e.mine).map((e) => e.minute);
+    if (timed.length) return timed;
+    const bench = (m.lineup ?? []).filter((l) => !l.started && (l.minutes ?? 0) > 0);
+    if (bench.some((l) => l.minuteIn === null || l.minuteIn === undefined)) estimated.add(id);
+    return bench.map((l) => l.minuteIn ?? 90 - (l.minutes ?? 0));
+  };
   card('s120', anyLine, (emit) => {
     for (const m of lined) {
-      const s = subs(m);
+      const s = subs(m, 's120');
       if (!s.length) continue;
       const first = Math.min(...s);
       const k = first < 55 ? 1 : first <= 70 ? 2 : 3;
@@ -761,7 +987,7 @@ export function situationMembers(
   const lineAndMinute = anyLine ?? need(most(linedMinutes), WHY.minutes);
   card('s121', lineAndMinute, (emit) => {
     for (const m of linedMinutes) {
-      const s = subs(m);
+      const s = subs(m, 's121');
       const score = s.length ? scoreAt(m, Math.min(...s)) : null;
       if (!score) continue;
       const k = score[0] > score[1] ? 1 : score[0] === score[1] ? 2 : 3;
@@ -770,7 +996,7 @@ export function situationMembers(
   });
   card('s122', lineAndMinute, (emit) => {
     for (const m of linedMinutes) {
-      const s = subs(m);
+      const s = subs(m, 's122');
       if (!s.length) continue;
       const yes = s.some((sub) => m.goals?.some((g) => g.mine && g.minute > sub && g.minute <= sub + 15));
       emit(yes ? 'Gol en los 15 minutos tras un cambio' : 'Sin gol tras los cambios', yes ? 1 : 2, m);
@@ -863,7 +1089,7 @@ export function situationMembers(
     }
   });
 
-  return { members, missing, computed };
+  return { members, missing, computed, estimated };
 }
 
 /** `round(numeric, n)` de Postgres: la mitad se aleja del cero (el épsilon absorbe el error binario). */

@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { getClubContext } from '@/lib/data/parquet';
 import type { DataResult } from '@/lib/data/players';
 import { getSelectedTeam, type SelectedTeam } from '@/lib/selected-team';
 import { forTeam } from '@/lib/situations/board';
@@ -30,10 +31,43 @@ async function teamText(chosen?: SelectedTeam): Promise<(text: string) => string
   return (text) => (team.isBoca ? text : forTeam(text, team.name));
 }
 
+// Ligas cuyos resultados salen de Wikipedia o de Comunidad FUTVE: no están en Promiedos.
+const RESULTS_SOURCE: Readonly<Record<string, string>> = {
+  'bol-primera': 'wikipedia',
+  'ecu-serie-a': 'wikipedia',
+  'per-liga-1': 'wikipedia',
+  'bra-serie-b': 'wikipedia',
+  'ven-primera': 'comunidadfutve|wikipedia',
+};
+
+/** La fuente del catálogo (la de Boca) traducida al archivo abierto de un club de `league`. StrikerAPI y
+ * StatsHub son solo de Boca: para el resto, el dato que haya sale del crudo de Bzzoiro. */
+export function clubSource(source: string, league: string | null): string {
+  const mapped = source.split('|').flatMap((s) => {
+    if (s === 'strikerapi' || s === 'statshub') return ['bzzoiro'];
+    if (s === 'promiedos') return (RESULTS_SOURCE[league ?? ''] ?? 'promiedos').split('|');
+    return [s];
+  });
+  return [...new Set(mapped)].join('|');
+}
+
+// La aclaración de StrikerAPI (solo liga) no vale para un club: su dato, si lo hay, incluye las copas.
+const LEAGUE_ONLY = /\s*Solo partidos de liga(?: con relato completo)?\./g;
+
+/** Textos de una fila del catálogo para un club que no es Boca: su nombre, sin el alcance de la fuente de Boca. */
+export function clubDescription(text: string, teamName: string): string {
+  return forTeam(text, teamName).replace(LEAGUE_ONLY, '').trim();
+}
+
 /** Catálogo de estadísticas de una entidad (jugador o equipo), indexado por id. */
 export async function getCatalog(entity: 'player' | 'team', team?: SelectedTeam): Promise<DataResult<StatDef[]>> {
   try {
-    const say = await teamText(team);
+    const chosen = team ?? (await getSelectedTeam());
+    const say = await teamText(chosen);
+    const ctx = chosen.isBoca ? null : await getClubContext(chosen.uid);
+    const league = ctx?.ok ? (ctx.data?.league ?? null) : null;
+    const describe = (text: string) => (chosen.isBoca ? text : clubDescription(text, chosen.name));
+    const sourceOf = (src: string) => (chosen.isBoca ? src : clubSource(src, league));
     // Columnas explícitas: piden la versión con `lines` sin esperar la caché.
     const { data, error } = await createApiClient()
       .from('stat_catalog')
@@ -51,14 +85,14 @@ export async function getCatalog(entity: 'player' | 'team', team?: SelectedTeam)
               entity,
               name: say(r.name_es ?? r.stat_id),
               short: say(r.short_name ?? r.stat_id),
-              description: say(r.description_es ?? ''),
+              description: describe(r.description_es ?? ''),
               reading: say(r.reading_es ?? ''),
               group: say(r.stat_group ?? ''),
               category: say(r.category ?? ''),
               unit: r.unit ?? '',
-              source: r.source ?? '',
+              source: sourceOf(r.source ?? ''),
               level: r.level as StatLevel,
-              formula: r.formula ?? '',
+              formula: say(r.formula ?? ''),
               higherIsBetter: r.higher_is_better ?? true,
               available: r.available ?? false,
               estimated: r.estimated ?? false,

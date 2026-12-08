@@ -57,7 +57,7 @@ export default async function OjeadorPage() {
         ) : (
           <WaitingData
             title="La estadística del mercado espera valores"
-            message="Hacen falta al menos cinco jugadores con valor de mercado en cada puesto, y el archivo abierto todavía no los trae para esta liga."
+            message="Hacen falta al menos cinco jugadores con valor de mercado y edad en cada puesto, y las fuentes todavía no los traen para esta liga."
           />
         )}
       </section>

@@ -59,6 +59,8 @@ interface PlayerMasterProps {
   initialPlayerId: Id | null;
   initialStat: string | null;
   initialSet: string | null;
+  /** Fuera de Boca, de dónde salen las filas del club (planillas, crudo, perfiles); null: la del catálogo. */
+  sources?: string | null;
 }
 
 function initials(name: string): string {
@@ -81,6 +83,7 @@ export function PlayerMasterView({
   initialPlayerId,
   initialStat,
   initialSet,
+  sources = null,
 }: PlayerMasterProps) {
   const byId = useMemo(() => new Map(catalog.map((s) => [s.id, s])), [catalog]);
   const [setId, setSetId] = useState(
@@ -282,16 +285,16 @@ export function PlayerMasterView({
               <dl className="fact-grid">
                 <Fact label="Partidos" value={current.matches} />
                 <Fact label="Minutos" value={current.minutes} />
+                {/* Siempre las mismas tarjetas: sin dato, n/d (como en la ficha). */}
                 {CARD_METRICS.flatMap((id) => {
                   const stat = byId.get(id);
-                  const value = stat ? playerValue(current, stat, false) : null;
-                  return stat && value !== null ? (
+                  if (!stat) return [];
+                  const value = playerValue(current, stat, false);
+                  return (
                     <div key={id}>
                       <dt title={stat.name}>{stat.short}</dt>
-                      <dd>{formatStat(value, stat, false)}</dd>
+                      <dd>{value === null ? NOT_AVAILABLE : formatStat(value, stat, false)}</dd>
                     </div>
-                  ) : (
-                    []
                   );
                 })}
               </dl>
@@ -358,7 +361,7 @@ export function PlayerMasterView({
               </div>
             ) : null}
             <p className="text-xs text-muted">
-              Fuente: {shown.source.replaceAll('|', ', ')}
+              Fuente: {sources ?? shown.source.replaceAll('|', ', ')}
               {shown.level === 'B' ? '; cálculo propio' : ''}.
             </p>
           </section>

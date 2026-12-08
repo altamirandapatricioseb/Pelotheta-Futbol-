@@ -320,40 +320,46 @@ export function MarketStatsView({
         </p>
       </Section>
 
-      {stats.comparisons.length ? (
-        <Section
-          id="mercado-plantel"
-          title={`${team} contra la liga (pruebas de hipótesis)`}
-          intro={`Dos muestras independientes: el plantel de ${team} (n = ${String(stats.own?.summary.n ?? 0)}) y el resto de la liga (n = ${String(n)}). Medias y varianzas se comparan sobre el logaritmo del valor; la media se muestra vuelta a euros (media geométrica).`}
-        >
-          <Table head={['Pregunta', 'Prueba', team, 'Liga', 'Estadístico', 'gl', 'p', 'Decisión']}>
-            {stats.comparisons.map((t) => (
-              <tr key={t.id}>
-                <th scope="row" className="whitespace-normal">
-                  {t.title}
-                </th>
-                <td className="text-left">{TEST_NAME[t.id]}</td>
-                <td className="tabular">{t.own}</td>
-                <td className="tabular">{t.league}</td>
-                <td className="tabular">
-                  {TEST_LETTER[t.id]} = {f2(t.statistic)}
-                </td>
-                <td className="tabular">
-                  {Array.isArray(t.df)
-                    ? `${String(t.df[0])}; ${String(t.df[1])}`
-                    : fmt(t.id === 'medias' ? 1 : 0).format(t.df)}
-                </td>
-                <td className="tabular">{pv(t.p)}</td>
-                <td className="text-left">{t.reject ? 'Hay diferencia' : 'Sin diferencia'}</td>
-              </tr>
-            ))}
-          </Table>
-          <p className="text-xs text-muted">
-            Nivel de significación α = {String(stats.alpha).replace('.', ',')}. «Hay diferencia» = se rechaza H₀ (que
-            son iguales). El diagrama de caja de {team} está arriba, junto al de la liga.
+      <Section
+        id="mercado-plantel"
+        title={`${team} contra la liga (pruebas de hipótesis)`}
+        intro={`Dos muestras independientes: el plantel de ${team} (n = ${String(stats.own?.summary.n ?? 0)}) y el resto de la liga (n = ${String(n)}). Medias y varianzas se comparan sobre el logaritmo del valor; la media se muestra vuelta a euros (media geométrica).`}
+      >
+        {stats.comparisons.length === 0 ? (
+          <p className="text-sm text-muted">
+            Sin valores de mercado suficientes del plantel de {team} para compararlo con la liga.
           </p>
-        </Section>
-      ) : null}
+        ) : (
+          <>
+            <Table head={['Pregunta', 'Prueba', team, 'Liga', 'Estadístico', 'gl', 'p', 'Decisión']}>
+              {stats.comparisons.map((t) => (
+                <tr key={t.id}>
+                  <th scope="row" className="whitespace-normal">
+                    {t.title}
+                  </th>
+                  <td className="text-left">{TEST_NAME[t.id]}</td>
+                  <td className="tabular">{t.own}</td>
+                  <td className="tabular">{t.league}</td>
+                  <td className="tabular">
+                    {TEST_LETTER[t.id]} = {f2(t.statistic)}
+                  </td>
+                  <td className="tabular">
+                    {Array.isArray(t.df)
+                      ? `${String(t.df[0])}; ${String(t.df[1])}`
+                      : fmt(t.id === 'medias' ? 1 : 0).format(t.df)}
+                  </td>
+                  <td className="tabular">{pv(t.p)}</td>
+                  <td className="text-left">{t.reject ? 'Hay diferencia' : 'Sin diferencia'}</td>
+                </tr>
+              ))}
+            </Table>
+            <p className="text-xs text-muted">
+              Nivel de significación α = {String(stats.alpha).replace('.', ',')}. «Hay diferencia» = se rechaza H₀ (que
+              son iguales). El diagrama de caja de {team} está arriba, junto al de la liga.
+            </p>
+          </>
+        )}
+      </Section>
     </div>
   );
 }

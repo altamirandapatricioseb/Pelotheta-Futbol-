@@ -1,10 +1,12 @@
 import type { Metadata } from 'next';
 
+import { DATASET_URL } from '@/lib/data/parquet';
 import { readPublicEnv } from '@/lib/env';
 import spec from '@/public/openapi.json';
 
 export const metadata: Metadata = {
-  description: 'API de solo lectura de Pelotheta Θ: vistas, columnas, ejemplos y límites (OpenAPI 3.1).',
+  description:
+    'API de solo lectura de Pelotheta Θ: vistas, columnas, ejemplos y límites (OpenAPI 3.1), y el archivo abierto en Parquet de los clubes de la Conmebol.',
 };
 
 interface Column {
@@ -40,6 +42,26 @@ const { data, error } = await api
 // Funciones: serie de una estadística de un jugador (9.8).
 const serie = await api.rpc('stat_series', { p_stat: 'goles', p_entity: 'jugador', p_id: 6 });`;
 
+// Tablas del archivo abierto que lee la web para cualquier club (docs/formato-parquet.md).
+const PARQUET_TABLES: readonly [string, string][] = [
+  ['league_result', 'Resultados de la liga y las copas, con minutos de gol (Promiedos, Wikipedia, Comunidad FUTVE)'],
+  ['league_standing', 'Tablas de posiciones'],
+  ['league_fixture', 'Próximos partidos (Promiedos)'],
+  ['league_team_match', 'Estadísticas de equipo por partido, mismas claves que team_match_value de Supabase'],
+  ['league_player_line', 'Minutos, goles y tarjetas por jugador y partido (Promiedos)'],
+  ['league_match_event', 'Goles, tarjetas, cambios y VAR por partido (Promiedos)'],
+  ['league_match_info', 'Estadio, árbitro, técnicos, formaciones y clima del partido'],
+  ['league_match_absence', 'Bajas de cada partido'],
+  ['league_squad', 'Plantel con número, posición, edad, altura y nacionalidad'],
+  ['league_player_profile', 'Percentiles por posición y promedios cada 90 minutos (cálculo propio)'],
+  ['league_player_projection', 'Rendimiento, Mejoría y Potencial (cálculo propio)'],
+  ['league_market_value', 'Valor de mercado real (transfermarkt-datasets, CC0) y esperado por el modelo propio'],
+  ['league_situation', 'Situaciones por club (cálculo propio)'],
+  ['league_prediction', 'Backtest del predictor de partidos (modelo propio)'],
+  ['team_strength', 'Fuerza de equipos: parámetros del modelo propio'],
+  ['club_rating', 'Elo por fuente'],
+];
+
 /** Documentación de la API de solo lectura (16.2): la misma Data API que usa el sitio. */
 export default function Page() {
   // La clave publicable es pública por diseño: solo lectura (RLS) y 3 s por consulta.
@@ -50,9 +72,9 @@ export default function Page() {
         <span className="title-trace">API de solo lectura</span>
       </h1>
       <p>
-        Todo lo que muestra el sitio sale de las vistas del esquema <code>api</code> de Supabase, expuestas por
-        PostgREST. Se pueden consultar directamente: no hay endpoints propios ni escrituras. La especificación completa
-        está en{' '}
+        El detalle de Boca Juniors sale de las vistas del esquema <code>api</code> de Supabase, expuestas por PostgREST;
+        el de los demás clubes, del archivo abierto en Parquet (más abajo). Se pueden consultar directamente: no hay
+        endpoints propios ni escrituras. La especificación completa está en{' '}
         <a href="/openapi.json" className="focus-ring font-semibold text-link underline">
           /openapi.json
         </a>{' '}
@@ -90,6 +112,40 @@ export default function Page() {
         <pre className="code-block">
           <code>{TS}</code>
         </pre>
+      </section>
+
+      <section className="grid gap-2">
+        <h2 className="text-xl font-bold">Archivo abierto en Parquet (todos los clubes)</h2>
+        <p>
+          Los clubes que no están en Supabase salen del archivo abierto de{' '}
+          <a href={DATASET_URL} className="focus-ring font-semibold text-link underline" rel="noopener noreferrer">
+            Hugging Face
+          </a>
+          , que se puede descargar entero. <code>manifest.json</code> lista cada archivo con filas, bytes, sha256,
+          licencia y fuentes. Las tablas de liga van en{' '}
+          <code>pais=&lt;código&gt;/liga=&lt;liga&gt;/temporada=&lt;año&gt;/</code> (por ejemplo{' '}
+          <code>pais=COL/liga=col-primera-a/temporada=2026/league_result.parquet</code>); lo desconocido es{' '}
+          <code>null</code>, nunca <code>0</code>. Lo que una fuente no permite redistribuir no está en este archivo.
+        </p>
+        <table className="data-table">
+          <caption className="sr-only">Tablas del archivo abierto</caption>
+          <thead>
+            <tr>
+              <th scope="col">Tabla</th>
+              <th scope="col">Contenido</th>
+            </tr>
+          </thead>
+          <tbody>
+            {PARQUET_TABLES.map(([table, note]) => (
+              <tr key={table}>
+                <th scope="row">
+                  <code>{table}</code>
+                </th>
+                <td className="text-left">{note}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </section>
 
       <section className="grid gap-2">

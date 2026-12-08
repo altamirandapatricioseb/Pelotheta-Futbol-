@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { statTests } from './stat-tests';
+import { dedupeGames, statTests } from './stat-tests';
 
 // Liga chica de prueba; los valores esperados salen de pipeline/match_predictor.py stat_tests(games, 'Penarol').
 const RAW: [string, string, number, number][] = [
@@ -70,5 +70,23 @@ describe('statTests (paridad con el pipeline)', () => {
 
   it('con menos de 8 partidos solo queda la prueba de la liga', () => {
     expect(statTests(games, (t) => t === 'Otro club').map((t) => t.id)).toEqual(['gof_goles_liga']);
+  });
+});
+
+describe('dedupeGames', () => {
+  it('el mismo partido en dos fuentes (un día de diferencia por la hora) cuenta una vez', () => {
+    const g = (date: string, home: string, away: string) => ({ date, home, away, homeGoals: 1, awayGoals: 0 });
+    const out = dedupeGames([
+      g('2026-03-02', 'River Plate', 'Boca'),
+      g('2026-03-03', 'River Plate', 'Boca'), // la otra fuente, en UTC
+      g('2026-03-02', 'Ríver Plate', 'Boca'), // con tilde: el mismo
+      g('2026-09-10', 'River Plate', 'Boca'), // la revancha meses después sí cuenta
+      g('2026-01-20', 'Boca', 'River Plate'),
+    ]);
+    expect(out.map((x) => `${x.date} ${x.home}`)).toEqual([
+      '2026-01-20 Boca',
+      '2026-03-02 River Plate',
+      '2026-09-10 River Plate',
+    ]);
   });
 });

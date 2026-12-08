@@ -1,6 +1,7 @@
 import 'server-only';
 
 import {
+  LINES,
   referenceLabel,
   referenceMembers,
   referencePerMatch,
@@ -12,9 +13,16 @@ import {
 import { getCatalog } from '@/lib/data/catalog';
 import { getPlayerPositions } from '@/lib/data/compare';
 import type { DataResult } from '@/lib/data/players';
-import { getClubPlayerData, getPlayerMaster } from '@/lib/data/players';
-import { getLeagueClubs, getTeamMatches } from '@/lib/data/team';
-import { playerValue, rankAndPercentile, type StatDef } from '@/lib/stats/catalog';
+import { getClubPlayerData, getLeagueReference, getPlayerMaster } from '@/lib/data/players';
+import { getLeagueClubs, getLeagueTeamRows, getTeamMatches } from '@/lib/data/team';
+import {
+  aggregateRows,
+  aggregateTeam,
+  playerValue,
+  rankAndPercentile,
+  type StatDef,
+  type TeamMatchRow,
+} from '@/lib/stats/catalog';
 import { leagueComparison } from '@/lib/stats/league';
 import { statDetail, type SeriesPoint, type StatWindow } from '@/lib/stats/team-detail';
 import type { SelectedTeam } from '@/lib/selected-team';
@@ -101,6 +109,28 @@ async function supabaseSeries(statId: string, entity: Entity, id: number | null)
   };
 }
 
+/** Promedio por partido de la liga y percentil del club con las filas de cada club; null sin valores. */
+function leagueReference(
+  clubs: readonly { team: string; rows: { stats: Record<string, number> }[] }[],
+  stat: StatDef,
+  byId: ReadonlyMap<string, StatDef>,
+  teamName: string,
+): { average: number; teamPercentile: number | null; of: number } | null {
+  const values = clubs.flatMap((c) => {
+    const v = aggregateRows(c.rows, stat, byId, { perMatch: true });
+    return v === null ? [] : [{ team: c.team, v }];
+  });
+  const all = values.map((x) => x.v);
+  const mean = average(all);
+  if (mean === null) return null;
+  const mine = values.find((x) => x.team === teamName)?.v;
+  return {
+    average: mean,
+    teamPercentile: mine === undefined ? null : rankAndPercentile(all, mine, stat.higherIsBetter).percentile,
+    of: values.length,
+  };
+}
+
 /** Todo lo que muestra la página de una estadística desglosada (9.8), para el equipo elegido. */
 export async function getStatDetail(
   team: SelectedTeam,
@@ -119,6 +149,8 @@ export async function getStatDetail(
     // el jugador, con sus filas por partido cruzadas por fecha con esos partidos.
     const byId = new Map(catalog.data.map((s) => [s.id, s]));
     let serie: DataResult<Serie>;
+    // Fuera de Boca, las relacionadas son las que tienen algún valor para el club (el catálogo es de Boca).
+    let teamRows: TeamMatchRow[] | null = null;
     if (team.isBoca) {
       if (typeof id === 'string') return null;
       serie = await supabaseSeries(statId, entity, id);
@@ -138,6 +170,7 @@ export async function getStatDetail(
         entity === 'rival' ? m.opponent === wanted : entity === 'arbitro' ? m.referee === wanted : true,
       );
       if (entity !== 'equipo' && rows.length === 0) return null;
+      teamRows = rows;
       serie = { ok: true, data: statDetail(rows, stat, byId) };
     }
     if (!serie.ok) return serie;
@@ -147,14 +180,18 @@ export async function getStatDetail(
     let standing: StatDetail['standing'] = null;
     const references: StatDetail['references'] = [];
     const matchReferences: StatDetail['matchReferences'] = [];
+    let hasValue: ((s: StatDef) => boolean) | null = null;
     if (entity === 'jugador') {
-      const [players, positions] = await Promise.all([
+      const [players, positions, league] = await Promise.all([
         getPlayerMaster(team, 'todas'),
         chosen ? getPlayerPositions(team) : Promise.resolve(null),
+        chosen ? getLeagueReference(team) : Promise.resolve(null),
       ]);
+      const leagueRef = league?.ok ? league.data : [];
       if (players.ok) {
         const me = players.data.find((p) => String(p.playerId) === String(id));
         entityName = me?.name ?? 'Jugador';
+        if (!team.isBoca && me) hasValue = (s) => playerValue(me, s, false) !== null;
         const valueOf = (p: (typeof players.data)[number]) => {
           const v = playerValue(p, stat, stat.per90);
           return typeof v === 'number' ? v : null;
@@ -169,9 +206,9 @@ export async function getStatDetail(
           // Las mismas referencias que en Comparar, sin el jugador en ninguna media.
           const byId = new Map(positions.data.map((p) => [p.playerId, p]));
           for (const ref of chosen.refs) {
-            if (refProblem(ref, me, byId, players.data)) continue;
-            const members = referenceMembers(ref, me, players.data, byId, chosen.minMinutes);
-            const label = referenceLabel(ref, byId.get(me.playerId), players.data).long;
+            if (refProblem(ref, me, byId, players.data, leagueRef)) continue;
+            const members = referenceMembers(ref, me, players.data, byId, chosen.minMinutes, leagueRef);
+            const label = referenceLabel(ref, byId.get(me.playerId), players.data, leagueRef).long;
             const value = referenceValue(members, stat, stat.per90, chosen.mode).value;
             if (value !== null) references.push({ label, value });
             const perMatch = referencePerMatch(members, stat, chosen.mode);
@@ -185,7 +222,8 @@ export async function getStatDetail(
             .map(valueOf)
             .filter((v): v is number => v !== null);
           const position = average(samePosition);
-          if (position !== null && me?.position) references.push({ label: `${me.position}s`, value: position });
+          const plural = LINES.find((l) => l.id === me?.position?.toLocaleLowerCase('es-AR'))?.plural;
+          if (position !== null && me?.position) references.push({ label: plural ?? me.position, value: position });
         }
         if (mine !== null) references.unshift({ label: entityName, value: mine });
       }
@@ -194,19 +232,25 @@ export async function getStatDetail(
       if (entity === 'arbitro') {
         entityName = typeof id === 'string' ? `${team.name} con ${id}` : `${team.name} con el árbitro elegido`;
       }
-      const clubs = await getLeagueClubs(team);
+      const [clubs, leagueRows] = await Promise.all([getLeagueClubs(team), getLeagueTeamRows(team)]);
       const cmp = clubs.ok ? leagueComparison(stat.id, stat.higherIsBetter, clubs.data, team.name) : null;
-      if (clubs.ok && cmp) {
-        references.push({ label: 'Promedio de la liga', value: cmp.average });
-        if (cmp.teamPercentile !== null) {
-          const of = clubs.data.length;
+      // Fuera de Boca, cualquier estadística: el promedio por partido de cada club con sus partidos de liga.
+      const own = leagueRows.ok && !cmp ? leagueReference(leagueRows.data, stat, byId, team.name) : null;
+      const ref = cmp ? { ...cmp, of: clubs.ok ? clubs.data.length : 0 } : own;
+      if (ref) {
+        references.push({ label: 'Promedio de la liga', value: ref.average });
+        if (ref.teamPercentile !== null) {
           standing = {
             rank: 0,
-            of,
-            percentile: cmp.teamPercentile,
-            group: `entre los ${String(of)} clubes de la liga`,
+            of: ref.of,
+            percentile: ref.teamPercentile,
+            group: `entre los ${String(ref.of)} clubes de la liga`,
           };
         }
+      }
+      if (!team.isBoca && teamRows) {
+        const rows = teamRows;
+        hasValue = (s) => aggregateTeam(rows, s, byId) !== null;
       }
       const season = windows.find((w) => w.key === 'temporada')?.value ?? null;
       if (season !== null) references.unshift({ label: `${team.name} (todas las competiciones)`, value: season });
@@ -224,7 +268,9 @@ export async function getStatDetail(
         standing,
         references,
         matchReferences,
-        related: catalog.data.filter((s) => s.group === stat.group && s.id !== stat.id && s.available).slice(0, 12),
+        related: catalog.data
+          .filter((s) => s.group === stat.group && s.id !== stat.id && s.available && (hasValue?.(s) ?? true))
+          .slice(0, 12),
       },
     };
   } catch (cause) {

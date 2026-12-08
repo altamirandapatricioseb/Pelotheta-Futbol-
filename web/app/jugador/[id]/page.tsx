@@ -4,11 +4,11 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 
 import { PlayerDetailView } from '@/components/players/player-detail';
-import { searchable } from '@/lib/compare/compare';
 import { getAlternatives, getMarketValues } from '@/lib/data/models';
 import { getPlayerDetail } from '@/lib/data/player';
 import { ErrorNotice } from '@/components/error-notice';
 import { getSelectedTeam } from '@/lib/selected-team';
+import { findByName } from '@/lib/stats/player-match';
 import { ID_RE, toId } from '@/lib/team-cookie';
 
 export const metadata: Metadata = {
@@ -43,12 +43,14 @@ export default async function JugadorPage({ params }: PageProps) {
   if (!detail.ok) {
     return <ErrorNotice code={detail.code} />;
   }
-  // Fuera de Boca el valor de mercado puede tener otro id (sin perfil, uno por nombre).
-  const name = searchable(detail.data.player.name);
+  // Fuera de Boca el valor de mercado puede tener otro id (sin perfil, uno por nombre) y otra forma del
+  // nombre (Transfermarkt lo trae completo; la planilla, «A. García Basso»).
+  const { player, matches } = detail.data;
   const market = values.ok
     ? (values.data.rows.find((r) => r.playerId === id) ??
-      (team.isBoca ? undefined : values.data.rows.find((r) => searchable(r.name) === name)))
+      (team.isBoca ? undefined : findByName(values.data.rows, player.name, (r) => r.name)))
     : undefined;
+  const mine = new Set([String(id), String(market?.playerId ?? id)]);
   return (
     <div className="grid gap-10">
       <PlayerDetailView
@@ -58,12 +60,13 @@ export default async function JugadorPage({ params }: PageProps) {
         alternatives={
           alternatives.ok
             ? alternatives.data.alternatives
-                .filter((a) => a.playerId === (market?.playerId ?? id))
+                .filter((a) => mine.has(String(a.playerId)))
                 .sort((a, b) => b.similarity - a.similarity)
             : []
         }
       />
-      <StatsLab analyses={playerAnalyses(detail.data.matches)} />
+      {/* Los partidos de copa sin fila de partido no tienen localía: no entran en local/visitante. */}
+      <StatsLab analyses={playerAnalyses(matches.flatMap((m) => (m.home === null ? [] : [{ ...m, home: m.home }])))} />
     </div>
   );
 }

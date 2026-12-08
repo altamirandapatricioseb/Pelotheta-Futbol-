@@ -523,10 +523,24 @@ function Body({ a }: { a: Analysis }) {
 
 /**
  * Análisis de una interfaz agrupados en secciones por lo que muestran (Goles, Local y visitante…),
- * cada uno en una tarjeta como los demás gráficos. No se dibuja si no hay datos suficientes.
+ * cada uno en una tarjeta como los demás gráficos. Sin datos suficientes queda la sección con el motivo.
  */
-export function StatsLab({ analyses }: { analyses: Analysis[] }) {
-  if (!analyses.length) return null;
+export function StatsLab({
+  analyses,
+  empty = 'Todavía no hay datos suficientes para los análisis.',
+}: {
+  analyses: Analysis[];
+  /** Motivo que se muestra cuando no hay ningún análisis. */
+  empty?: string;
+}) {
+  if (!analyses.length) {
+    return (
+      <section className="grid gap-4">
+        <h2 className="text-xl font-bold">Laboratorio estadístico</h2>
+        <p className="text-muted">{empty}</p>
+      </section>
+    );
+  }
   const sections = [...new Set(analyses.map((a) => SECTION_OF[a.id] ?? 'Más análisis'))];
   return (
     <div className="grid gap-8">

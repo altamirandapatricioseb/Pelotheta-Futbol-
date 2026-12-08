@@ -61,6 +61,21 @@ describe('ojeador', () => {
     expect(reports.filter((r) => r.ability >= 95).length).toBeLessThan(reports.length / 3);
   });
 
+  it('sin valores en la liga, informa con las estadísticas y sin precio', () => {
+    const unpriced = market(true).map((p) => ({ ...p, value: null }));
+    const reports = scoutReports(unpriced, teamNeeds(squad, unpriced));
+    expect(reports.length).toBeGreaterThan(0);
+    expect(reports.every((r) => r.expectedValue === null && r.category !== 'oportunidad')).toBe(true);
+    expect(reports[0]?.cons).toContain('Sin valor de mercado: la nota sale solo de sus estadísticas');
+    // Sin precio ni minutos no hay con qué medirlo.
+    expect(
+      scoutReports(
+        market(false).map((p) => ({ ...p, value: null })),
+        teamNeeds(squad),
+      ),
+    ).toEqual([]);
+  });
+
   it('sin mercado no inventa informes', () => {
     expect(scoutReports([], teamNeeds(squad))).toEqual([]);
   });

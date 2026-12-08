@@ -78,6 +78,8 @@ const resultOf = (m: Match) => (m.goalsFor > m.goalsAgainst ? 'G' : m.goalsFor =
 const pointsOf = (m: Match) => ({ G: 3, E: 1, P: 0 })[resultOf(m)];
 const ppp = (ms: readonly Match[]) => (ms.length ? ms.reduce((a, m) => a + pointsOf(m), 0) / ms.length : null);
 
+const MIN_COVERAGE = 0.8;
+
 const AGE_BANDS = [
   ['eq_min_hasta_21', 0, 21],
   ['eq_min_22_26', 22, 26],
@@ -152,11 +154,12 @@ export function teamWindowValues(
       }
       for (const [third, games] of thirds) set(`eq_ppp_rival_${third}`, ppp(games));
     }
-    const ids = new Set(ms.map((m) => String(m.matchId)));
-    // Goleadores y edades solo si la planilla cubre todos los partidos de la ventana: con una copa sola
-    // (River en la Copa Argentina) la concentración o la edad del once saldrían de un partido.
+    // Goleadores y edades con los partidos que tienen planilla, si cubren al menos el 80 % de la
+    // ventana: un partido de copa sin planilla no borra la temporada, y una copa de un partido solo
+    // (River en la Copa Argentina) no se calcula con ese partido.
     const covered = new Set(opts.lines.map((l) => l.matchId));
-    if ([...ids].some((id) => !covered.has(id))) {
+    const ids = new Set(ms.map((m) => String(m.matchId)).filter((id) => covered.has(id)));
+    if (ids.size < MIN_COVERAGE * ms.length || ids.size === 0) {
       out[code] = v;
       continue;
     }

@@ -20,6 +20,7 @@ import type { AlternativeRow, ValueRow } from '@/lib/data/models';
 import type { PlayerDetail } from '@/lib/data/player';
 import { NOT_AVAILABLE } from '@/lib/format';
 import { formatStat, playerValue, rankAndPercentile } from '@/lib/stats/catalog';
+import { leagueLabel } from '@/lib/stats/player-match';
 
 const TONE = { positivo: 'A favor', negativo: 'A mejorar', neutral: 'Rasgo de estilo' } as const;
 const FOOT: Record<string, string> = { R: 'derecho', L: 'izquierdo', B: 'ambos' };
@@ -52,7 +53,8 @@ export function PlayerDetailView({
   alternatives?: AlternativeRow[];
 }) {
   const router = useRouter();
-  const { player, squad, catalog, conclusions, matches, league } = data;
+  const { player, squad, catalog, conclusions, matches, league, leagueName } = data;
+  const inLeague = leagueLabel(leagueName);
   const ref = encodeURIComponent(String(player.playerId));
   // Cálculos baratos (un plantel): sin memo, el compilador de React se encarga.
   const positions = new Map(data.positions.map((p) => [p.playerId, p]));
@@ -139,51 +141,54 @@ export function PlayerDetailView({
         </dl>
       </header>
 
-      {market || alternatives.length ? (
-        <section aria-labelledby="mercado" className="grid gap-3">
-          <h2 id="mercado" className="text-xl font-bold">
-            Mercado y alternativas
-          </h2>
+      {/* Siempre visible: sin valor ni alternativas, las casillas en n/d y por qué. */}
+      <section aria-labelledby="mercado" className="grid gap-3">
+        <h2 id="mercado" className="text-xl font-bold">
+          Mercado y alternativas
+        </h2>
+        <dl className="match-facts">
+          {[
+            ['Valor de mercado', EUR(market?.actual ?? null)],
+            ['Lo que se esperaría', EUR(market?.predicted ?? null)],
+            [
+              'Diferencia',
+              market?.residualPct === null || market?.residualPct === undefined
+                ? NOT_AVAILABLE
+                : `${market.residualPct > 0 ? '+' : ''}${market.residualPct.toFixed(1).replace('.', ',')} %`,
+            ],
+            ['Años de contrato', market?.detail.contractYears?.toFixed(1).replace('.', ',') ?? NOT_AVAILABLE],
+          ].map(([k, v]) => (
+            <div key={k}>
+              <dt>{k}</dt>
+              <dd className="tabular">{v}</dd>
+            </div>
+          ))}
+        </dl>
+        {market ? null : <p className="text-sm text-muted">Sin valor de mercado publicado para él en {inLeague}.</p>}
+        <div className="flex flex-wrap gap-2">
           {market ? (
-            <dl className="match-facts">
-              {[
-                ['Valor de mercado', EUR(market.actual)],
-                ['Lo que se esperaría', EUR(market.predicted)],
-                [
-                  'Diferencia',
-                  market.residualPct === null
-                    ? NOT_AVAILABLE
-                    : `${market.residualPct > 0 ? '+' : ''}${market.residualPct.toFixed(1).replace('.', ',')} %`,
-                ],
-                ['Años de contrato', market.detail.contractYears?.toFixed(1).replace('.', ',') ?? NOT_AVAILABLE],
-              ].map(([k, v]) => (
-                <div key={k}>
-                  <dt>{k}</dt>
-                  <dd className="tabular">{v}</dd>
-                </div>
-              ))}
-            </dl>
+            <Link href={`/valor/${encodeURIComponent(String(market.playerId))}`} className="chip focus-ring">
+              Cómo se arma su valor
+            </Link>
           ) : null}
-          <div className="flex flex-wrap gap-2">
-            {market ? (
-              <Link href={`/valor/${encodeURIComponent(String(market.playerId))}`} className="chip focus-ring">
-                Cómo se arma su valor
-              </Link>
-            ) : null}
-            {alternatives.slice(0, 3).map((a) => (
-              <Link key={`${a.section}-${String(a.rank)}`} href={optionHref(a)} className="chip focus-ring">
-                Se parece a {a.members.map((m) => m.name).join(' + ')} · {Math.round(a.similarity)} %
-              </Link>
-            ))}
-          </div>
-        </section>
-      ) : null}
+          {alternatives.slice(0, 3).map((a) => (
+            <Link key={`${a.section}-${String(a.rank)}`} href={optionHref(a)} className="chip focus-ring">
+              Se parece a {a.members.map((m) => m.name).join(' + ')} · {Math.round(a.similarity)} %
+            </Link>
+          ))}
+        </div>
+        {alternatives.length ? null : (
+          <p className="text-sm text-muted">
+            Sin alternativas: no tiene perfil de temporada (450 minutos o más) o {inLeague} no publica perfiles.
+          </p>
+        )}
+      </section>
 
-      {conclusions.length ? (
-        <section aria-labelledby="conclusiones" className="grid gap-3">
-          <h2 id="conclusiones" className="text-xl font-bold">
-            Conclusiones
-          </h2>
+      <section aria-labelledby="conclusiones" className="grid gap-3">
+        <h2 id="conclusiones" className="text-xl font-bold">
+          Conclusiones
+        </h2>
+        {conclusions.length ? (
           <ul className="concl-grid">
             {conclusions.map((c) => {
               const Icon =
@@ -195,13 +200,18 @@ export function PlayerDetailView({
                     {TONE[c.tone]} · {c.title}
                   </p>
                   <p className="concl__text">{fillText(c)}</p>
-                  <p className="text-xs text-muted">{basisText(c)}</p>
+                  <p className="text-xs text-muted">{basisText(c, teamName)}</p>
                 </li>
               );
             })}
           </ul>
-        </section>
-      ) : null}
+        ) : (
+          <p className="text-sm text-muted">
+            Sin conclusiones: ninguna regla tiene datos suficientes para él (hacen falta 45 minutos o más y las
+            estadísticas por partido que usan las reglas).
+          </p>
+        )}
+      </section>
 
       <section aria-labelledby="estadisticas" className="grid gap-3">
         <h2 id="estadisticas" className="text-xl font-bold">
@@ -211,8 +221,8 @@ export function PlayerDetailView({
           Temporada, todas las competiciones. Percentil y puesto entre los {keeper ? 'arqueros' : 'jugadores de campo'}{' '}
           del plantel de {teamName} con 450 minutos o más ({pool.length - 1} más él).
           {peers.length
-            ? ` Percentil en la liga: contra los ${String(peers.length)} de su línea con perfil en la liga (450 minutos o más), cada 90 minutos.`
-            : ''}{' '}
+            ? ` Percentil en la liga: contra los ${String(peers.length)} de su línea en ${inLeague} (450 minutos o más), cada 90 minutos.`
+            : ` Percentil en la liga: vacío, ${inLeague} no publica datos de jugadores de su línea con 450 minutos o más.`}{' '}
           Tocá una estadística para ver su desglose.
         </p>
         <div className="view-switch cmp-cats__switch" role="group" aria-label="Categoría">
@@ -246,11 +256,9 @@ export function PlayerDetailView({
                     Percentil
                   </th>
                   <th scope="col">Puesto</th>
-                  {peers.length ? (
-                    <th scope="col" title="Contra los de su línea en la liga (perfiles de temporada), cada 90 minutos">
-                      Percentil en la liga
-                    </th>
-                  ) : null}
+                  <th scope="col" title="Contra los de su línea en la liga, cada 90 minutos">
+                    Percentil en la liga
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -282,7 +290,7 @@ export function PlayerDetailView({
                       <td>{p90 === null ? '—' : formatStat(p90, s, true)}</td>
                       <td>{rank ? rank.percentile : '—'}</td>
                       <td>{rank ? `${String(rank.rank)}.º de ${String(values.length)}` : '—'}</td>
-                      {peers.length ? <td>{leagueRank ? leagueRank.percentile : '—'}</td> : null}
+                      <td>{leagueRank ? leagueRank.percentile : '—'}</td>
                     </tr>
                   );
                 })}
@@ -313,22 +321,36 @@ export function PlayerDetailView({
               </tr>
             </thead>
             <tbody>
+              {matches.length ? null : (
+                <tr>
+                  <td colSpan={9} className="text-left text-muted">
+                    Sin partidos: no figura en ninguna planilla de la temporada (de sus competiciones puede haber solo
+                    totales de temporada).
+                  </td>
+                </tr>
+              )}
               {matches.map((m) => (
-                <tr key={m.matchId}>
+                <tr key={`${String(m.matchId ?? '')}-${m.date}`}>
                   <th scope="row">
-                    <Link
-                      href={`/partido/${encodeURIComponent(String(m.matchId))}`}
-                      className="focus-ring hover:underline"
-                    >
-                      {day(m.date)}
-                    </Link>
+                    {m.matchId === null ? (
+                      day(m.date)
+                    ) : (
+                      <Link
+                        href={`/partido/${encodeURIComponent(String(m.matchId))}`}
+                        className="focus-ring hover:underline"
+                      >
+                        {day(m.date)}
+                      </Link>
+                    )}
                   </th>
                   <td className="text-left">
-                    {m.home ? 'vs' : 'en'} {m.opponent}
+                    {m.opponent === null ? NOT_AVAILABLE : `${m.home ? 'vs' : 'en'} ${m.opponent}`}
                   </td>
                   <td className="text-left text-muted">{m.competition}</td>
                   <td className="text-left">
-                    {m.goalsFor}-{m.goalsAgainst} {RESULT(m.goalsFor, m.goalsAgainst)}
+                    {m.goalsFor === null || m.goalsAgainst === null
+                      ? NOT_AVAILABLE
+                      : `${String(m.goalsFor)}-${String(m.goalsAgainst)} ${RESULT(m.goalsFor, m.goalsAgainst)}`}
                   </td>
                   <td className="text-left">
                     {m.started === null

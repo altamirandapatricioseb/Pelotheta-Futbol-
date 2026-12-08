@@ -103,6 +103,7 @@ function StatBars({ scores }: { scores: StatScore[] }) {
 function DepthMatrix({ needs }: { needs: Need[] }) {
   const byGroup = new Map(needs.map((n) => [n.group, n]));
   const maxMinutes = Math.max(1, ...needs.flatMap((n) => n.players.map((p) => p.minutes)));
+  const noAge = needs.flatMap((n) => n.players.filter((p) => p.age === null)).length;
   return (
     <div className="overflow-x-auto">
       <table className="scout-matrix">
@@ -150,7 +151,10 @@ function DepthMatrix({ needs }: { needs: Need[] }) {
           })}
         </tbody>
       </table>
-      <p className="mt-2 text-xs text-muted">Más violeta, más minutos jugados. Sin edad cargada no aparece.</p>
+      <p className="mt-2 text-xs text-muted">
+        Más violeta, más minutos jugados. Sin edad cargada no aparece
+        {noAge ? ` (${String(noAge)} ${noAge === 1 ? 'jugador' : 'jugadores'} sin edad en las fuentes)` : ''}.
+      </p>
     </div>
   );
 }
@@ -181,12 +185,14 @@ function NeedCard({ need }: { need: Need }) {
           </li>
         ))}
       </ul>
-      {weak.length ? (
-        <div className="grid gap-1">
-          <p className="text-xs font-semibold">Lo más flojo de los titulares ({REF_TEXT[need.reference]})</p>
+      <div className="grid gap-1">
+        <p className="text-xs font-semibold">Lo más flojo de los titulares ({REF_TEXT[need.reference]})</p>
+        {weak.length ? (
           <StatBars scores={weak} />
-        </div>
-      ) : null}
+        ) : (
+          <p className="text-xs text-muted">Sin estadísticas del puesto para comparar.</p>
+        )}
+      </div>
       <div className="overflow-x-auto">
         <table className="scout-heat">
           <caption className="sr-only">
@@ -302,6 +308,8 @@ export function ScoutView({ needs, reports, marketSize }: { needs: Need[]; repor
   const current = CATEGORIES.find((c) => c.id === category) ?? CATEGORIES[0];
   const shown = reports.filter((r) => r.category === category && (group === 'todos' || r.group === group));
   const top = needs[0];
+  // Sin valor de mercado en alguno de los informes, el eje horizontal pasa a ser los minutos jugados.
+  const priced = shown.every((r) => r.player.value !== null && r.player.value > 0);
   return (
     <div className="grid gap-8">
       <Tiles
@@ -381,7 +389,7 @@ export function ScoutView({ needs, reports, marketSize }: { needs: Need[]; repor
               label="Nivel actual contra valor de mercado de cada informe"
               points={shown.map((r) => ({
                 key: r.id,
-                x: r.player.value ?? 1,
+                x: priced ? (r.player.value ?? 1) : (r.player.minutes ?? 0),
                 y: r.ability,
                 label: r.player.name,
                 color: 'var(--series-2)',
@@ -389,9 +397,17 @@ export function ScoutView({ needs, reports, marketSize }: { needs: Need[]; repor
                 title: `${r.player.name} (${r.player.team}): nivel ${String(r.ability)}, potencial ${String(r.potential)}, ${eur(r.player.value)}`,
                 href: reportHref(r),
               }))}
-              x={{ title: 'Valor de mercado (escala logarítmica)', log: true, format: eur }}
+              x={
+                priced
+                  ? { title: 'Valor de mercado (escala logarítmica)', log: true, format: eur }
+                  : { title: 'Minutos jugados', format: (v) => String(Math.round(v)) }
+              }
               y={{ title: 'Nivel actual (0 a 100)', min: 0, max: 100, format: (v) => String(Math.round(v)) }}
-              caption="Cada punto es un informe: más arriba, más nivel; más a la derecha, más caro; más grande, más potencial. Arriba a la izquierda, mucho jugador por poca plata. Tocá uno para abrir su informe completo."
+              caption={
+                priced
+                  ? 'Cada punto es un informe: más arriba, más nivel; más a la derecha, más caro; más grande, más potencial. Arriba a la izquierda, mucho jugador por poca plata. Tocá uno para abrir su informe completo.'
+                  : 'Cada punto es un informe: más arriba, más nivel; más a la derecha, más minutos; más grande, más potencial. Sin valores de mercado de todos, el eje horizontal son los minutos. Tocá uno para abrir su informe completo.'
+              }
             />
             <ul className="scout-grid">
               {shown.map((r) => (
@@ -405,7 +421,8 @@ export function ScoutView({ needs, reports, marketSize }: { needs: Need[]; repor
         <p className="text-xs text-muted">
           Nivel actual (0 a 100): el valor de mercado en escala logarítmica dentro del puesto; cuando hay estadísticas,
           pesa 60 % la media de sus percentiles contra la liga. Potencial: el nivel más un margen por edad. Fichar desde
-          7,5; seguir de cerca desde 6.
+          7,5; seguir de cerca desde 6. En un puesto sin valores de mercado en la liga, el nivel sale solo de los
+          percentiles.
         </p>
       </Section>
     </div>

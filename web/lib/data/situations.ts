@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { getClubSituationMatches } from '@/lib/data/archive/situations';
+import { getClubConclusions } from '@/lib/data/conclusions';
 import type { DataResult } from '@/lib/data/players';
 import type { SelectedTeam } from '@/lib/selected-team';
 import {
@@ -12,7 +13,8 @@ import {
   type SituationMatch,
   type SituationRow,
 } from '@/lib/situations/board';
-import { aggregateRows, ESTIMATED, situationMembers, type SituMatch } from '@/lib/situations/compute';
+import { aggregateRows, situationMembers, type SituMatch } from '@/lib/situations/compute';
+import type { Conclusion } from '@/lib/situations/conclusions';
 import { createApiClient } from '@/lib/supabase/server';
 
 const PAGE = 1000;
@@ -28,27 +30,7 @@ function fail(cause: unknown): { ok: false; code: 'PEL-DB-001'; detail: string }
   return { ok: false, code: 'PEL-DB-001', detail: cause instanceof Error ? cause.message : String(cause) };
 }
 
-export interface Conclusion {
-  id: string;
-  /** 0 para el equipo; el id del jugador en las conclusiones individuales. */
-  entityId: number;
-  playerName: string | null;
-  /** Posición del jugador (Arquero, Defensor, Mediocampista o Delantero). */
-  playerPosition: string | null;
-  area: string;
-  title: string;
-  kind: string;
-  scope: string;
-  unit: string;
-  link: string;
-  band: string;
-  tone: 'positivo' | 'negativo' | 'neutral';
-  text: string;
-  value: number;
-  reference: number | null;
-  percentile: number | null;
-  n: number;
-}
+export type { Conclusion } from '@/lib/situations/conclusions';
 
 export interface SituationsData {
   conclusions: Conclusion[];
@@ -104,20 +86,23 @@ function toCards(
 
 /** Situaciones de otro club: las tarjetas calculables, partido por partido, desde el archivo abierto. */
 async function clubSituations(team: SelectedTeam, api: Api): Promise<DataResult<SituationsData>> {
-  const [catalog, archive] = await Promise.all([catalogQuery(api), getClubSituationMatches(team.uid)]);
+  const [catalog, archive, conclusions] = await Promise.all([
+    catalogQuery(api),
+    getClubSituationMatches(team.uid),
+    getClubConclusions(team),
+  ]);
   if (catalog.error) return fail(catalog.error.message);
   if (!archive.ok) return archive;
   const ms: SituMatch[] = archive.data?.matches ?? [];
-  const { members, missing, computed } = archive.data
+  const { members, missing, computed, estimated } = archive.data
     ? situationMembers(ms, { ...archive.data.ctx, team: team.name })
-    : { members: [], missing: new Map<string, string>(), computed: new Set<string>() };
+    : { members: [], missing: new Map<string, string>(), computed: new Set<string>(), estimated: new Set<string>() };
   const { rows, baseWinPct } = aggregateRows(members, ms);
   const none = `No hay partidos de ${team.name} en el archivo abierto`;
   return {
     ok: true,
     data: {
-      // Las conclusiones salen del análisis en Python, que hoy corre solo para Boca.
-      conclusions: [],
+      conclusions,
       cards: toCards(catalog.data, rows, (c) => {
         const ok = c.available && computed.has(c.id);
         const reason = c.available
@@ -129,9 +114,10 @@ async function clubSituations(team: SelectedTeam, api: Api): Promise<DataResult<
           condition: forTeam(c.condition, team.name),
           params: forTeam(c.params, team.name),
           measured: forTeam(c.measured, team.name),
-          required: forTeam(c.required, team.name),
+          // El dato que falta, sin la fuente de Boca («xG por partido (StrikerAPI, solo liga)»).
+          required: forTeam(c.required.replace(/\s*\([^)]*\)/g, ''), team.name),
           available: ok,
-          estimated: c.estimated || (ok && ESTIMATED.has(c.id)),
+          estimated: c.estimated || (ok && estimated.has(c.id)),
           reason: ok ? '' : forTeam(reason, team.name),
         };
       }),
@@ -159,7 +145,7 @@ export async function getSituations(team: SelectedTeam): Promise<DataResult<Situ
   try {
     const api = createApiClient();
     if (!team.isBoca) return await clubSituations(team, api);
-    const [catalog, results, concl] = await Promise.all([
+    const [catalog, results, conclusions] = await Promise.all([
       catalogQuery(api),
       api
         .from('situational_result')
@@ -167,15 +153,7 @@ export async function getSituations(team: SelectedTeam): Promise<DataResult<Situ
           'card_id, param_value, param_order, n, w, d, l, win_pct, ppg, goal_diff, base_win_pct, delta, gf_avg, ga_avg, clean_pct, scored_pct, base_ppg, base_gf, base_ga, base_clean, stats, base_stats',
         )
         .limit(3000),
-      api
-        .from('conclusion')
-        .select(
-          'rule_id, entity_id, player_name, player_position, area, title_es, kind, scope, unit, link, sort_order, band, value, reference, percentile, n, tone, text_es',
-        )
-        .neq('text_es', '')
-        .order('sort_order')
-        .order('player_name')
-        .limit(1000),
+      getClubConclusions(team),
     ]);
     if (catalog.error) return fail(catalog.error.message);
     if (results.error) return fail(results.error.message);
@@ -253,35 +231,7 @@ export async function getSituations(team: SelectedTeam): Promise<DataResult<Situ
     return {
       ok: true,
       data: {
-        // Solo las conclusiones con frase y tono: la banda media de algunas reglas no dice nada.
-        conclusions: (concl.data ?? []).flatMap((c): Conclusion[] =>
-          c.rule_id &&
-          c.text_es &&
-          (c.tone === 'positivo' || c.tone === 'negativo' || c.tone === 'neutral') &&
-          c.value !== null
-            ? [
-                {
-                  id: c.rule_id,
-                  entityId: c.entity_id ?? 0,
-                  playerName: c.player_name,
-                  playerPosition: c.player_position,
-                  area: c.area ?? '',
-                  title: c.title_es ?? '',
-                  kind: c.kind ?? '',
-                  scope: c.scope ?? '',
-                  unit: c.unit ?? '',
-                  link: c.link ?? '',
-                  band: c.band ?? '',
-                  tone: c.tone,
-                  text: c.text_es,
-                  value: c.value,
-                  reference: c.reference,
-                  percentile: c.percentile,
-                  n: c.n ?? 0,
-                },
-              ]
-            : [],
-        ),
+        conclusions,
         cards: toCards(catalog.data, rowsByCard),
         matches,
         baseWinPct,

@@ -13,6 +13,9 @@ import { dec2, eur, num, Section, Tiles } from './common';
 import { SortableTable } from './sortable-table';
 
 export const SOURCE = 'Valores: transfermarkt-datasets (CC0, datos de Transfermarkt) · modelo: pipeline Pelotheta';
+/** Fuente de los valores del run (los demás clubes dicen de dónde salen); si no, la del pipeline. */
+export const valueSource = (run: ModelRun | null) =>
+  typeof run?.params.source_text === 'string' ? run.params.source_text : SOURCE;
 export const M = (v: number) => v / 1e6;
 const NO_EFFECTS = 'El archivo abierto todavía no trae el aporte de cada característica para esta liga.';
 export const signed = (v: number) => `${v >= 0 ? '+' : '−'}${dec2(Math.abs(v) * 100)} %`;
@@ -79,12 +82,15 @@ const nationality = (foreign: boolean | null, country: string | null) =>
     ? 'nacionalidad n/d'
     : foreign
       ? 'extranjero'
-      : country === 'Argentina' || country === null
+      : country === 'Argentina'
         ? 'argentino'
-        : `de ${country}`;
+        : country === null
+          ? 'nacional'
+          : `de ${country}`;
 
 export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
   const gap = num(run.params.gap_pct) ?? 25;
+  const source = valueSource(run);
   const coef = new Map(coefs.map((c) => [c.feature, c.coef]));
   const b = (id: string) => coef.get(id) ?? 0;
   const means = (run.metrics.means ?? {}) as Record<string, number>;
@@ -92,8 +98,8 @@ export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
     (e): e is typeof e & { value: number } => e.value !== null,
   );
   // Paso a paso: del jugador promedio de la liga al valor esperado, multiplicando cada efecto.
-  const steps: { label: string; value: number; change: number | null; help: string }[] = [];
-  let running = row.detail.average ?? 0;
+  const steps: { label: string; value: number | null; change: number | null; help: string }[] = [];
+  let running = row.detail.average;
   steps.push({
     label: 'Jugador promedio de la liga',
     value: running,
@@ -101,7 +107,7 @@ export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
     help: 'Edad, contrato y club promedio de la liga: el punto de partida.',
   });
   for (const e of effects) {
-    running *= 1 + e.value;
+    running = running === null ? null : running * (1 + e.value);
     steps.push({ label: e.label(row), value: running, change: e.value, help: e.help });
   }
   const rest = Object.entries(means)
@@ -122,7 +128,12 @@ export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
   ];
   const perf = row.detail.performance;
   const peakText =
-    b('edad2') < 0 ? `La curva sube hasta los ${dec2(-b('edad') / (2 * b('edad2')))} años y después baja` : undefined;
+    b('edad2') < 0
+      ? `La curva sube hasta los ${dec2(-b('edad') / (2 * b('edad2')))} años y después baja`
+      : coefs.length
+        ? undefined
+        : 'La curva del modelo todavía no se publica para esta liga';
+  const unpriced = row.actual === null && row.predicted === null;
 
   return (
     <div className="grid gap-10">
@@ -177,6 +188,11 @@ export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
             },
           ]}
         />
+        {unpriced ? (
+          <p className="max-w-3xl text-sm text-muted">
+            Sin valor de mercado de {row.name} en las fuentes. {run.message ?? ''}
+          </p>
+        ) : null}
         <Link href="/valor" className="chip focus-ring w-fit">
           ← Todo el plantel
         </Link>
@@ -192,7 +208,7 @@ export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
             id="jugador-aportes"
             number="J1"
             title="Qué sube y qué baja su precio"
-            source={SOURCE}
+            source={source}
             updated={run.trainedAt}
             coverage="Cada barra: cuánto cambia su valor esperado frente al jugador promedio de la liga"
             empty={effects.length ? undefined : NO_EFFECTS}
@@ -210,7 +226,7 @@ export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
             id="jugador-pasos"
             number="J2"
             title="Del jugador promedio a su valor esperado"
-            source={SOURCE}
+            source={source}
             updated={run.trainedAt}
             coverage="Cada barra: el valor esperado acumulado después de sumar esa característica (millones de euros)"
             empty={effects.length ? undefined : NO_EFFECTS}
@@ -225,38 +241,42 @@ export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
               format={(v) => `€ ${dec2(v)} M`}
               highlight={steps.length - 1}
               series={[
-                { id: 'acum', label: 'Valor esperado acumulado', slot: 2, values: steps.map((s) => M(s.value)) },
+                {
+                  id: 'acum',
+                  label: 'Valor esperado acumulado',
+                  slot: 2,
+                  values: steps.map((s) => (s.value === null ? null : M(s.value))),
+                },
               ]}
               label={`Cómo se llega al valor esperado de ${row.name}`}
             />
           </ChartCard>
         </div>
-        {effects.length ? (
-          <SortableTable
-            caption={`Cálculo paso a paso del valor esperado de ${row.name}`}
-            rows={steps}
-            rowKey={(s) => s.label}
-            columns={[
-              { id: 'step', label: 'Paso', value: (s) => s.label },
-              {
-                id: 'change',
-                label: 'Efecto',
-                numeric: true,
-                help: 'Cuánto multiplica el valor esa característica.',
-                value: (s) => s.change,
-                render: (s) => (s.change === null ? '—' : signed(s.change)),
-              },
-              {
-                id: 'value',
-                label: 'Valor acumulado',
-                numeric: true,
-                value: (s) => s.value,
-                render: (s) => eur(s.value),
-              },
-              { id: 'why', label: 'Por qué', wrap: true, value: (s) => s.help },
-            ]}
-          />
-        ) : null}
+        <SortableTable
+          caption={`Cálculo paso a paso del valor esperado de ${row.name}`}
+          rows={steps}
+          rowKey={(s) => s.label}
+          columns={[
+            { id: 'step', label: 'Paso', value: (s) => s.label },
+            {
+              id: 'change',
+              label: 'Efecto',
+              numeric: true,
+              help: 'Cuánto multiplica el valor esa característica.',
+              value: (s) => s.change,
+              render: (s) => (s.change === null ? '—' : signed(s.change)),
+            },
+            {
+              id: 'value',
+              label: 'Valor acumulado',
+              numeric: true,
+              value: (s) => s.value,
+              render: (s) => eur(s.value),
+            },
+            { id: 'why', label: 'Por qué', wrap: true, value: (s) => s.help },
+          ]}
+        />
+        {effects.length ? null : <p className="text-sm text-muted">{NO_EFFECTS}</p>}
       </Section>
 
       <Section id="contexto" title="Su valor en contexto">
@@ -265,7 +285,7 @@ export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
             id="jugador-historial"
             number="J3"
             title="Cómo cambió su valor de mercado"
-            source={SOURCE}
+            source={source}
             updated={run.trainedAt}
             coverage="Cada punto: una valuación publicada (millones de euros)"
             empty={history.length < 2 ? 'Todavía no hay historial de valuaciones para este jugador.' : undefined}
@@ -286,9 +306,14 @@ export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
             id="jugador-edad"
             number="J4"
             title="Edad y valor en toda la liga"
-            source={SOURCE}
+            source={source}
             updated={run.trainedAt}
             coverage={peakText}
+            empty={
+              pool.some((p) => p.age !== null && p.value !== null) || (row.detail.age !== null && row.actual !== null)
+                ? undefined
+                : 'Sin jugadores de la liga con edad y valor de mercado en las fuentes.'
+            }
             table={{
               head: ['Jugador', 'Club', 'Edad', 'Valor (M €)'],
               rows: pool.slice(0, 60).map((p) => [p.name, p.team, p.age, p.value === null ? null : M(p.value)]),
@@ -305,13 +330,18 @@ export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
                     slot: 4 as const,
                     size: 0.15,
                   })),
-                {
-                  x: row.detail.age ?? 0,
-                  y: M(row.actual ?? 0),
-                  label: `${row.name}: ${eur(row.actual)}`,
-                  slot: 1 as const,
-                  size: 1,
-                },
+                // Sin edad o sin valor propio, solo la nube de la liga.
+                ...(row.detail.age !== null && row.actual !== null
+                  ? [
+                      {
+                        x: row.detail.age,
+                        y: M(row.actual),
+                        label: `${row.name}: ${eur(row.actual)}`,
+                        slot: 1 as const,
+                        size: 1,
+                      },
+                    ]
+                  : []),
               ]}
               groups={[
                 { label: row.name, slot: 1 },
@@ -327,9 +357,10 @@ export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
             id="jugador-comparables"
             number="J5"
             title="Contra jugadores parecidos de la liga"
-            source={SOURCE}
+            source={source}
             updated={run.trainedAt}
             coverage="Misma posición, edad parecida y valor real cerca de lo que el modelo espera para él"
+            empty={unpriced ? `Sin valor de mercado de ${row.name} en las fuentes.` : undefined}
             table={{ head: ['Jugador', 'Valor'], rows: bars.map((x) => [x.name, x.value]) }}
           >
             <BarChart
@@ -352,9 +383,10 @@ export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
             id="jugador-plantel"
             number="J6"
             title="Dónde queda en el plantel"
-            source={SOURCE}
+            source={source}
             updated={run.trainedAt}
             coverage="Diferencia entre lo que vale y lo que se esperaría, para cada jugador del plantel"
+            empty={squad.length ? undefined : 'Sin jugadores del plantel con valor real y esperado.'}
             table={{ head: ['Jugador', 'Diferencia %'], rows: squad.map((r) => [r.name, r.residualPct]) }}
           >
             <BarChart
@@ -370,9 +402,14 @@ export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
             id="jugador-rendimiento"
             number="J7"
             title="Rendimiento contra diferencia de valor"
-            source={SOURCE}
+            source={source}
             updated={run.trainedAt}
             coverage="Abajo a la derecha: rinden mucho y valen menos de lo esperado (oportunidad)"
+            empty={
+              rows.some((r) => typeof r.detail.performance.rendimiento_indice === 'number' && r.residualPct !== null)
+                ? undefined
+                : 'Sin índice de rendimiento y diferencia de valor de los jugadores del plantel.'
+            }
             table={{
               head: ['Jugador', 'Índice de rendimiento', 'Diferencia %'],
               rows: rows.map((r) => [r.name, r.detail.performance.rendimiento_indice ?? null, r.residualPct]),
@@ -403,6 +440,7 @@ export function ValuePlayer({ run, row, rows, coefs, pool, country }: Props) {
         <SortableTable
           caption={`Jugadores de la liga comparables con ${row.name}`}
           rows={row.detail.comparables}
+          empty="Sin jugadores comparables de la liga con valor de mercado."
           rowKey={(c) => `${c.name}-${c.team}`}
           columns={[
             { id: 'name', label: 'Jugador', value: (c) => c.name },

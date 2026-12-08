@@ -292,11 +292,18 @@ function ageUpside(age: number | null): number {
 /**
  * Informes de los jugadores del mercado en las tres categorías. Nivel: valor de mercado contra el de
  * los titulares propios del puesto, en escala logarítmica (relativo al equipo, como en Football Manager),
- * promediado con la media de percentiles de sus estadísticas cuando la fuente las trae.
+ * promediado con la media de percentiles de sus estadísticas cuando la fuente las trae. En un puesto sin
+ * ningún valor de mercado en la liga, el nivel sale solo de los percentiles (sin precio ni mediana).
  */
 export function scoutReports(market: MarketPlayer[], needs: Need[], perCategory = 12): Report[] {
   const needOf = new Map(needs.map((n) => [n.group, n]));
-  const valued = market.filter((p) => isGroup(p.position) && p.value !== null && p.value > 0);
+  const hasValue = (p: MarketPlayer) => p.value !== null && p.value > 0;
+  const valued = market.filter((p) => isGroup(p.position) && hasValue(p));
+  const pricedGroups = new Set(valued.map((p) => p.position));
+  // Sin valores en el puesto entran todos los que tienen minutos para medirlos contra la liga.
+  const candidates = market.filter(
+    (p) => isGroup(p.position) && (hasValue(p) || (!pricedGroups.has(p.position) && (p.minutes ?? 0) >= MIN_LEAGUE)),
+  );
   const leagueMedian = median(valued.map((p) => p.value as number));
   // Respaldo si el puesto no tiene valores propios: la mediana del plantel entero.
   const teamMedian = median(needs.flatMap((n) => n.players.flatMap((p) => (p.value === null ? [] : [p.value]))));
@@ -308,43 +315,47 @@ export function scoutReports(market: MarketPlayer[], needs: Need[], perCategory 
     }),
   );
 
-  const base = valued.map((p) => {
+  const base = candidates.flatMap((p) => {
     const group = p.position as Group;
     const g = perGroup.get(group);
     const peers = g?.peers ?? [];
+    const priced = hasValue(p);
     // Como las estrellas de Football Manager, relativo al propio plantel: 50 = vale lo mismo que los
     // titulares del puesto, 75 = el doble, 100 = cuatro veces, 25 = la mitad.
     const need0 = needOf.get(group);
     const ref = need0?.budget ? need0.budget / 1.5 : (teamMedian ?? leagueMedian);
-    const market01 = ref ? clamp01(0.5 + 0.25 * Math.log2((p.value as number) / ref)) : 0.5;
+    const market01 = ref && priced ? clamp01(0.5 + 0.25 * Math.log2((p.value as number) / ref)) : 0.5;
     const scores = g?.rated && (p.minutes ?? 0) >= MIN_LEAGUE ? scoresOf(p, POSITION_STATS[group], g.dist) : [];
     const statLevel = mean(scores.map((s) => s.percentile));
-    const ability = statLevel === null ? market01 : 0.4 * market01 + 0.6 * (statLevel / 100);
+    if (!priced && statLevel === null) return []; // sin precio ni estadísticas no hay con qué medirlo
+    const ability = statLevel === null ? market01 : priced ? 0.4 * market01 + 0.6 * (statLevel / 100) : statLevel / 100;
     const potential = clamp01(ability + ageUpside(p.age));
     const sameAge = peers.filter((q) => p.age !== null && q.age !== null && Math.abs(q.age - p.age) <= 2);
-    const expectedValue = median((sameAge.length >= 5 ? sameAge : peers).map((q) => q.value as number));
+    const expectedValue = priced ? median((sameAge.length >= 5 ? sameAge : peers).map((q) => q.value as number)) : null;
     const ratio = expectedValue ? (p.value as number) / expectedValue : 1;
     const need = needOf.get(group);
     const budget = need?.budget ?? (leagueMedian === null ? null : leagueMedian * 2);
-    const affordable = budget === null ? 0.5 : clamp01(budget / (p.value as number));
+    const affordable = budget === null || !priced ? 0.5 : clamp01(budget / (p.value as number));
     // Encaje: si el puesto tiene estadísticas flojas, suma ser bueno justo en esas.
     const weakIds = new Set(
       (need?.reference === 'liga' ? need.weakStats : []).filter((s) => s.percentile < 40).map((s) => s.id),
     );
     const covers = scores.filter((s) => weakIds.has(s.id) && s.percentile >= 60);
-    return {
-      p,
-      group,
-      ability,
-      potential,
-      ratio,
-      expectedValue,
-      need: (need?.score ?? 5) / 10,
-      budget,
-      affordable,
-      scores,
-      covers,
-    };
+    return [
+      {
+        p,
+        group,
+        ability,
+        potential,
+        ratio,
+        expectedValue,
+        need: (need?.score ?? 5) / 10,
+        budget,
+        affordable,
+        scores,
+        covers,
+      },
+    ];
   });
 
   const build = (b: (typeof base)[number], category: Category, raw: number): Report => {
@@ -368,7 +379,9 @@ export function scoutReports(market: MarketPlayer[], needs: Need[], perCategory 
     if (weakest.length) cons.push(`Flojo en ${weakest.map((s) => `${s.label} (p${String(s.percentile)})`).join(', ')}`);
     if (b.ratio >= 1.6)
       cons.push(`Cuesta ${b.ratio.toFixed(1).replace('.', ',')} veces la mediana de su puesto y edad`);
-    if (b.affordable < 1 && b.budget !== null) cons.push('Por encima del presupuesto estimado para el puesto');
+    if (b.affordable < 1 && b.budget !== null && b.p.value !== null && b.p.value > 0)
+      cons.push('Por encima del presupuesto estimado para el puesto');
+    if (b.p.value === null || b.p.value <= 0) cons.push('Sin valor de mercado: la nota sale solo de sus estadísticas');
     if ((b.p.age ?? 0) >= 30) cons.push('Poca reventa: 30 años o más');
     if (!b.scores.length) cons.push('Sin estadísticas cargadas: la nota se apoya en el mercado');
     const score = round1(10 * clamp01(raw));

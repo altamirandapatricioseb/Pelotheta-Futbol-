@@ -13,6 +13,32 @@ export interface Game {
   awayGoals: number;
 }
 
+export interface DatedGame extends Game {
+  date: string;
+}
+
+const DAY = 86_400_000;
+const plain = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+
+/**
+ * Partidos de varias fuentes sin repetir, en orden de fecha (como `dedupe_games` de pipeline/own_metrics.py):
+ * mismo local y visitante a ±1 día es el mismo partido (una fuente fecha en hora local, otra en UTC).
+ * Las primeras fuentes de `games` mandan.
+ */
+export function dedupeGames<T extends DatedGame>(games: readonly T[]): T[] {
+  const seen = new Map<string, number[]>();
+  const kept: T[] = [];
+  for (const g of games) {
+    const pair = `${plain(g.home)}|${plain(g.away)}`;
+    const day = Date.parse(g.date.slice(0, 10));
+    const days = seen.get(pair) ?? [];
+    if (days.some((d) => Math.abs(d - day) <= DAY)) continue;
+    seen.set(pair, [...days, day]);
+    kept.push(g);
+  }
+  return kept.sort((a, b) => a.date.localeCompare(b.date));
+}
+
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 const mean = (xs: number[]) => sum(xs) / xs.length;
 const round = (x: number, d: number) => Math.round(x * 10 ** d) / 10 ** d;

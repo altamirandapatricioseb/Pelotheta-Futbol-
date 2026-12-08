@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { aggregateRows, ntile, pgRound, situationMembers, WHY, type SituContext, type SituMatch } from './compute';
-import { clubSituations, competitionOf, type ClubInfo, type ResultLike } from './matches';
+import { clubSituations, competitionOf, shotGoalStats, type ClubInfo, type ResultLike, type ShotLike } from './matches';
 
 // Paridad con la base de Boca: los 49 partidos jugados de 2026 (id, fecha, local, goles a favor y en contra)
 // y lo que guardaron sql/situational/*.sql en el Parquet (situational_match y situational_result).
@@ -76,7 +76,6 @@ const ctx: SituContext = {
   rank: new Map(),
   tableSize: 0,
   conceded: new Map(),
-  elo: new Map(),
   refereeYellows: new Map(),
 };
 
@@ -350,7 +349,6 @@ describe('partidos de un club desde el archivo', () => {
             league: 'bra-serie-a',
           },
         ],
-        strengths: [{ row: { team_name: 'Coritiba', competition: 'zona', elo: 1400 }, league: 'bra-serie-a' }],
       },
       club,
     );
@@ -365,8 +363,97 @@ describe('partidos de un club desde el archivo', () => {
     expect(out.matches.find((m) => m.id === 'b')?.goals).toBeNull();
     expect(out.ctx.rank.get('flamengo')).toBe(1);
     expect(out.ctx.refereeYellows.get('Juez')).toBe(3);
-    // Solo el Elo de la tabla de liga.
-    expect(out.ctx.elo.size).toBe(0);
+  });
+
+  it('incidencias, ficha y remates: gol en contra para el otro, rojas, hora, formación y goles por tipo', () => {
+    const lg = 'bra-serie-a';
+    const out = clubSituations(
+      {
+        results: [
+          {
+            row: { ...result({ ext_id: 'a', match_date: '2026-05-30', home_goals: 3, away_goals: 0 }), red_away: null },
+            league: lg,
+          },
+          {
+            row: { ...result({ ext_id: 'b', match_date: '2026-06-06', home_goals: 0, away_goals: 0 }), red_home: null },
+            league: lg,
+          },
+        ],
+        teamMatches: [],
+        lines: [],
+        standings: [],
+        events: [
+          {
+            row: { ext_id: 'a', team: 'Coritiba', minute: 45, added_minute: 2, period: 1, kind: 'gol_en_contra' },
+            league: lg,
+          },
+          { row: { ext_id: 'a', team: 'Coritiba', minute: 70, kind: 'roja' }, league: lg },
+        ],
+        info: [
+          { row: { ext_id: 'a', home_team: 'Flamengo', kickoff: '16:00', home_formation: '4-2-3-1' }, league: lg },
+        ],
+        shots: [
+          // Bzzoiro fecha en UTC: el partido del 30 cae el 31.
+          {
+            row: {
+              match_date: '2026-05-31',
+              home_team: 'Flamengo',
+              away_team: 'Coritiba',
+              team: 'Flamengo',
+              outcome: 'gol',
+              body_part: 'cabeza',
+              situation: 'pelota_parada',
+            },
+            league: lg,
+          },
+        ],
+      },
+      club,
+    );
+    const a = out.matches.find((m) => m.id === 'a');
+    const b = out.matches.find((m) => m.id === 'b');
+    expect(a?.events?.[0]).toEqual({ kind: 'gol_en_contra', minute: 45, added: 2, period: 1, mine: true });
+    expect(a?.reds).toEqual({ for: 0, against: 1 });
+    expect(a).toMatchObject({ kickoff: '16:00', formation: '4-2-3-1' });
+    expect(a?.stats).toMatchObject({ goals_header: 1, goals_set_piece: 1, goals_header_against: 0 });
+    // Misma liga con incidencias: un partido sin ninguna tiene [] (no «sin dato»).
+    expect(b?.events).toEqual([]);
+    expect(b?.stats.goals_header).toBeUndefined();
+  });
+
+  it('goles por tipo desde los remates: solo partidos con remates, fecha UTC un día después', () => {
+    const shot = (over: Partial<ShotLike>): ShotLike => ({
+      match_date: '2026-05-31',
+      home_team: 'Flamengo',
+      away_team: 'Coritiba',
+      team: 'Flamengo',
+      outcome: 'gol',
+      x: 90,
+      y: 50,
+      ...over,
+    });
+    const out = shotGoalStats(
+      [
+        shot({ situation: 'contraataque' }),
+        shot({ x: 70 }),
+        shot({ team: 'Coritiba', body_part: 'cabeza' }),
+        shot({ outcome: 'atajado', x: 60 }),
+        shot({ home_team: 'Vasco', away_team: 'Santos', team: 'Vasco' }),
+      ],
+      (t) => t === 'Flamengo',
+      [
+        { id: 'a', date: '2026-05-30' },
+        { id: 'b', date: '2026-06-06' },
+      ],
+    );
+    expect(out.get('a')).toMatchObject({
+      goals_fast_break: 1,
+      goals_outside_box: 1,
+      goals_header: 0,
+      goals_header_against: 1,
+      goals_set_piece: 0,
+    });
+    expect(out.has('b')).toBe(false);
   });
 
   it('torneo: la mitad del año sale de la etapa; en las copas, solo la copa', () => {
@@ -375,6 +462,163 @@ describe('partidos de un club desde el archivo', () => {
     expect(competitionOf(ven, 'ven-primera', 'Cuadrangular A - Clausura')).toBe('Liga FUTVE · Clausura');
     expect(competitionOf(club, 'csa-copa-libertadores', 'Octavos de Final')).toBe('Copa Libertadores');
     expect(competitionOf(club, null, null)).toBe('Liga');
+  });
+});
+
+describe('tarjetas con incidencias, ficha y estadísticas avanzadas', () => {
+  const ev = (kind: string, minute: number, mine: boolean, added = 0, period = minute > 45 ? 2 : 1) => ({
+    kind,
+    minute,
+    added,
+    period,
+    mine,
+  });
+  const ms = [
+    match({
+      id: '1',
+      date: '2026-03-01',
+      gf: 2,
+      ga: 1,
+      goals: [
+        { minute: 10, mine: true },
+        { minute: 45, mine: false },
+        { minute: 90, mine: true },
+      ],
+      events: [ev('gol', 10, true), ev('gol', 45, false, 2), ev('penal', 90, true, 3), ev('roja', 60, false)],
+      kickoff: '21:30',
+      formation: '4-3-3',
+      stats: {
+        xg: 2.1,
+        xg_against: 0.5,
+        penalties_attempted: 1,
+        penalties_scored: 1,
+        penalties_attempted_against: 0,
+        eq_elo_rival: 1600,
+        passes_against: 300,
+        defensive_actions_ppda: 50,
+        shots_blocked: 4,
+      },
+    }),
+    match({
+      id: '2',
+      date: '2026-03-08',
+      gf: 0,
+      ga: 1,
+      goals: [{ minute: 30, mine: false }],
+      events: [ev('gol', 30, false), ev('segunda_amarilla', 80, true)],
+      kickoff: '15:00',
+      formation: '4-4-2',
+      stats: {
+        xg: 1.2,
+        xg_against: 0.9,
+        penalties_attempted: 1,
+        penalties_scored: 0,
+        penalties_attempted_against: 1,
+        eq_elo_rival: 1400,
+      },
+    }),
+  ];
+  const { members, missing, computed } = situationMembers(ms, ctx);
+  const rows = (card: string) => rowsOf(members, card);
+
+  it('descuento, rojas por minuto, penales, hora y formación', () => {
+    expect(rows('s014')).toEqual(
+      new Map([
+        ['En contra', [1]],
+        ['A favor', [1]],
+      ]),
+    );
+    expect(rows('s071')).toEqual(new Map([["Del 46' al 70'", [1]]]));
+    expect(rows('s072')).toEqual(new Map([["Desde el 71'", [2]]]));
+    expect(rows('s064')).toEqual(
+      new Map([
+        ['Penal convertido', [1]],
+        ['Con algún penal fallado', [2]],
+      ]),
+    );
+    expect(rows('s065').get('Con penal en contra')).toEqual([2]);
+    expect(rows('s066').get('Falló un penal')).toEqual([2]);
+    expect(rows('s087')).toEqual(
+      new Map([
+        ['Noche (18 o más)', [1]],
+        ['Tarde (antes de las 18)', [2]],
+      ]),
+    );
+    expect([...rows('s118').keys()]).toEqual(['4-3-3', '4-4-2']);
+  });
+
+  it('xG, injusticias, PPDA, bloqueados y Elo del rival antes del partido', () => {
+    expect(rows('s032')).toEqual(
+      new Map([
+        ['xG 1,5 o más', [1]],
+        ['xG 2,0 o más', [1]],
+      ]),
+    );
+    expect(rows('s034').get('Más xG y no ganó')).toEqual([2]);
+    // El 2 convirtió 1,2 menos que su xG, pero mide el partido siguiente y no lo hay.
+    expect(rows('s035')).toEqual(new Map());
+    expect(computed.has('s035')).toBe(true);
+    expect(rows('s047').get('PPDA menor a 8 (presión alta)')).toEqual([1]);
+    expect(rows('s038').get('3 o más bloqueados')).toEqual([1]);
+    expect(rows('s091')).toEqual(
+      new Map([
+        ['Cuartil 1 (los más débiles)', [2]],
+        ['Cuartil 2', [1]],
+      ]),
+    );
+  });
+
+  it('s090: grandes (los 5 primeros de la tabla anual) y resto, también en copas', () => {
+    const ranked = {
+      ...ctx,
+      rank: new Map([
+        ['river', 2],
+        ['chico', 20],
+      ]),
+    };
+    const games = [
+      match({ id: '1', date: '2026-01-01', gf: 1, ga: 0, opponent: 'River' }),
+      match({ id: '2', date: '2026-01-08', gf: 1, ga: 0, opponent: 'Chico', cup: true }),
+      match({ id: '3', date: '2026-01-15', gf: 1, ga: 0, opponent: 'Extranjero', cup: true }),
+    ];
+    expect(rowsOf(situationMembers(games, ranked).members, 's090')).toEqual(
+      new Map([
+        ['Grandes (los 5 primeros de la tabla anual)', [1]],
+        ['Resto', [2]],
+      ]),
+    );
+    expect(situationMembers(games, ctx).missing.get('s090')).toBe(WHY.table);
+  });
+
+  it('sin el dato, n/d con su motivo', () => {
+    expect(missing.get('s063')).toBe(WHY.goalType);
+    expect(missing.get('s055')).toBe(WHY.advanced);
+    expect(missing.get('s115')).toBe(WHY.centerBacks);
+    expect(computed.has('s014')).toBe(true);
+    const bare = situationMembers([match({ id: '9', date: '2026-01-01', gf: 0, ga: 0 })], ctx).missing;
+    expect(bare.get('s014')).toBe(WHY.added);
+    expect(bare.get('s087')).toBe(WHY.kickoff);
+    expect(bare.get('s091')).toBe(WHY.elo);
+  });
+
+  it('cambios: con minuto de entrada la tarjeta no es estimada; sin él, sí', () => {
+    const line = (minuteIn: number | null) => ({
+      player: 'p',
+      name: 'P',
+      position: null,
+      age: null,
+      started: false,
+      minutes: 30,
+      goals: 0,
+      assists: 0,
+      booked: false,
+      minuteIn,
+    });
+    const exact = situationMembers([match({ id: '1', date: '2026-01-01', gf: 0, ga: 0, lineup: [line(55)] })], ctx);
+    expect(exact.estimated.has('s120')).toBe(false);
+    expect(rowsOf(exact.members, 's120').get("Del 55' al 70'")).toEqual([1]);
+    const rough = situationMembers([match({ id: '1', date: '2026-01-01', gf: 0, ga: 0, lineup: [line(null)] })], ctx);
+    expect(rough.estimated.has('s120')).toBe(true);
   });
 });
 

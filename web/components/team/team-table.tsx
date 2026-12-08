@@ -16,7 +16,7 @@ import {
   type StatValue,
   type TeamMatchRow,
 } from '@/lib/stats/catalog';
-import { leagueComparison, type ClubRow } from '@/lib/stats/league';
+import { hasLeagueStat, leagueComparison, type ClubRow } from '@/lib/stats/league';
 import { nextSort, type SortState } from '@/lib/stats/sort';
 import { groupMatches, resultLabel, TEAM_VIEWS, type MatchGroup, type TeamView } from '@/lib/stats/team-groups';
 
@@ -309,8 +309,9 @@ export function TeamTableView({
               </div>
             ) : null}
             <p className="text-xs text-muted">
-              Fuente: {shown.source.replaceAll('|', ', ')}
-              {shown.level === 'B' ? '; cálculo propio' : ''}.
+              {aggregateTeam(all.rows, shown, byId, { windowValue: windowValues.todas?.[shown.id] ?? null }) === null
+                ? `Fuente: sin dato abierto para ${teamName}.`
+                : `Fuente: ${shown.source.replaceAll('|', ', ')}${shown.level === 'B' ? '; cálculo propio' : ''}.`}
             </p>
           </section>
         ) : null}
@@ -579,7 +580,11 @@ export function TeamTableView({
                 <td />
                 {columns.map((c) => {
                   const cmp = leagueComparison(c.id, c.higherIsBetter, clubs, teamName);
-                  return <td key={c.id}>{cmp ? formatStat(cmp.average, c, true) : ''}</td>;
+                  return (
+                    <td key={c.id}>
+                      {cmp ? formatStat(cmp.average, c, true) : hasLeagueStat(c.id) ? NOT_AVAILABLE : ''}
+                    </td>
+                  );
                 })}
               </tr>
               <tr>
@@ -591,7 +596,7 @@ export function TeamTableView({
                 <td />
                 {columns.map((c) => {
                   const cmp = leagueComparison(c.id, c.higherIsBetter, clubs, teamName);
-                  return <td key={c.id}>{cmp?.teamPercentile ?? ''}</td>;
+                  return <td key={c.id}>{cmp?.teamPercentile ?? (hasLeagueStat(c.id) ? NOT_AVAILABLE : '')}</td>;
                 })}
               </tr>
             </tfoot>

@@ -83,8 +83,13 @@ const withKey = (ms: TeamMatchRow[], key: string) => {
 const competitions = (ms: TeamMatchRow[]) => [
   ...new Map(ms.map((m) => [m.competitionCode, m.competitionName])).entries(),
 ];
-const shortComp = (name: string) =>
-  name.replace('Liga Profesional: Torneo ', '').replace('CONMEBOL Copa ', '').replace('Copa Argentina', 'C. Argentina');
+// Rótulos cortos para cualquier liga: «<Liga>: Torneo Clausura» → «Clausura», «CONMEBOL Copa Libertadores» o
+// «Copa Libertadores» → «Libertadores», otra copa → «C. Argentina».
+export const shortComp = (name: string) =>
+  name
+    .replace(/^.*: Torneo /, '')
+    .replace(/^(CONMEBOL )?Copa (Libertadores|Sudamericana)/, '$2')
+    .replace(/^Copa /, 'C. ');
 const statById = (catalog: StatDef[], id: string) => catalog.find((c) => c.id === id);
 const pv = (p: PlayerRow, catalog: StatDef[], id: string, per90 = false): number | null => {
   const stat = statById(catalog, id);
@@ -223,7 +228,7 @@ export const CHARTS: Record<string, ChartRender> = {
   // --- Modelos (categoría M): valor de mercado y predictor -----------------------------------
   g108: ({ data }) => {
     const rows = data.models.values.filter((r) => r.actual !== null && r.predicted !== null);
-    if (rows.length === 0) return { empty: 'Todavía no corrió el modelo de valor.' };
+    if (rows.length === 0) return { empty: 'Sin valores de mercado para esta liga.' };
     const M = (v: number | null) => (v ?? 0) / 1e6;
     return {
       node: (
@@ -333,6 +338,25 @@ export const CHARTS: Record<string, ChartRender> = {
       table: {
         head: ['Partido', team, 'Promedio de la liga'],
         rows: matches.map((m, i) => [matchLabel(m), acc[i] ?? null, league[i] ?? null]),
+      },
+    };
+  },
+  g03: ({ data, team }) => {
+    const rows = data.tableEvolution;
+    if (rows.length < 2) return { empty: 'Sin resultados de la liga para armar la tabla fecha a fecha.' };
+    return {
+      node: (
+        <LineChart
+          invert
+          includeZero={false}
+          labels={rows.map((r) => `${r.date.slice(8, 10)}/${r.date.slice(5, 7)}`)}
+          series={[{ id: 'pos', label: `Posición de ${team}`, slot: 1, values: rows.map((r) => r.position) }]}
+          label={`Posición de ${team} en la tabla del torneo después de cada partido (arriba, el primero)`}
+        />
+      ),
+      table: {
+        head: ['Fecha', 'Posición', 'Equipos'],
+        rows: rows.map((r) => [r.date, r.position, r.teams]),
       },
     };
   },
@@ -548,13 +572,7 @@ export const CHARTS: Record<string, ChartRender> = {
   g19: ({ data, matches, team }) => {
     const ids = new Set(matches.map((m) => m.matchId));
     const shots = data.shots.filter((x) => x.own && ids.has(x.matchId));
-    if (!shots.length) {
-      return {
-        empty: data.isBoca
-          ? 'Solo hay tiros con coordenadas en los partidos de liga (StrikerAPI).'
-          : 'Las fuentes abiertas no traen tiros con coordenadas de este club.',
-      };
-    }
+    if (!shots.length) return { empty: 'Sin remates con coordenadas en los partidos de liga del filtro elegido.' };
     return {
       node: (
         <ShotMap
@@ -562,7 +580,8 @@ export const CHARTS: Record<string, ChartRender> = {
             x: x.x,
             y: x.y,
             xg: x.xg,
-            goal: x.outcome === 'goal',
+            // StrikerAPI dice «goal»; el crudo de la liga, «gol».
+            goal: x.outcome === 'goal' || x.outcome === 'gol',
             title: `${x.player ?? 'Jugador'} · min ${String(x.minute ?? '')} · xG ${x.xg.toFixed(2)} · ${x.outcome}`,
           }))}
           label={`Remates de ${team}: posición, xG (tamaño) y resultado`}
@@ -712,7 +731,8 @@ export const CHARTS: Record<string, ChartRender> = {
       true,
     ),
   g37: ({ matches }) => {
-    const ms = matches.filter((m) => s(m, 'penalties_attempted') !== null);
+    // Promiedos da los convertidos aunque no siempre los pateados: alcanza con uno de los dos.
+    const ms = matches.filter((m) => s(m, 'penalties_attempted') !== null || s(m, 'penalties_scored') !== null);
     if (!ms.length) return { empty: 'Sin penales cargados en el filtro elegido.' };
     const rows = [
       ['A favor', sum(ms.map((m) => s(m, 'penalties_attempted'))), sum(ms.map((m) => s(m, 'penalties_scored')))],
@@ -734,7 +754,7 @@ export const CHARTS: Record<string, ChartRender> = {
         />
       ),
       table: { head: ['', 'Pateados', 'Convertidos'], rows: rows.map((r) => [...r]) },
-      coverage: covered(matches, 'penalties_attempted'),
+      coverage: covered(matches, 'penalties_scored'),
     };
   },
   g38: ({ matches }) =>
@@ -845,23 +865,20 @@ export const CHARTS: Record<string, ChartRender> = {
           render={(id) => {
             const byMatch = data.playerMatches[id] ?? {};
             const ms = matches.filter((m) => byMatch[m.matchId]);
+            // Sin el dato de titular (crudo sin planilla) el partido no se cuenta como suplente.
+            const minutesIf = (test: (starts: number | undefined) => boolean) =>
+              ms.map((m) => (test(byMatch[m.matchId]?.starts) ? (byMatch[m.matchId]?.minutes ?? 0) : null));
+            const unknown = minutesIf((st) => st === undefined);
             return (
               <BarChart
                 stacked
                 labels={ms.map(day)}
                 series={[
-                  {
-                    id: 't',
-                    label: 'Como titular',
-                    slot: 1,
-                    values: ms.map((m) => (byMatch[m.matchId]?.starts ? (byMatch[m.matchId]?.minutes ?? 0) : null)),
-                  },
-                  {
-                    id: 's',
-                    label: 'Desde el banco',
-                    slot: 5,
-                    values: ms.map((m) => (!byMatch[m.matchId]?.starts ? (byMatch[m.matchId]?.minutes ?? 0) : null)),
-                  },
+                  { id: 't', label: 'Como titular', slot: 1, values: minutesIf((st) => st !== undefined && st > 0) },
+                  { id: 's', label: 'Desde el banco', slot: 5, values: minutesIf((st) => st === 0) },
+                  ...(allNull(unknown)
+                    ? []
+                    : [{ id: 'n', label: 'Sin dato de titular', slot: 2 as Slot, values: unknown }]),
                 ]}
                 label="Minutos por partido"
               />
@@ -1378,7 +1395,7 @@ export const CHARTS: Record<string, ChartRender> = {
   },
 
   // --- M. Modelos, contexto y calendario -----------------------------------------------------
-  g68: ({ data, matches }) => {
+  g68: ({ matches }) => {
     const ms = matches.filter((m) => s(m, 'eq_prob_victoria') !== null).slice(-20);
     if (!ms.length) return { empty: 'Sin probabilidades previas en el filtro elegido.' };
     return {
@@ -1392,7 +1409,7 @@ export const CHARTS: Record<string, ChartRender> = {
             { id: 'd', label: 'Derrota', slot: 3, values: ms.map((m) => s(m, 'eq_prob_derrota')) },
           ]}
           format={(v) => `${String(Math.round(v))} %`}
-          label={`Probabilidades del ${data.isBoca ? 'Elo' : 'predictor'} antes de cada partido; la letra es el resultado real`}
+          label="Probabilidades del Elo antes de cada partido; la letra es el resultado real"
         />
       ),
       table: {
@@ -1408,7 +1425,7 @@ export const CHARTS: Record<string, ChartRender> = {
       coverage: covered(matches, 'eq_prob_victoria'),
     };
   },
-  g69: ({ data, matches }) => {
+  g69: ({ matches }) => {
     const ms = matches.filter((m) => s(m, 'eq_prob_victoria') !== null);
     if (!ms.length) return { empty: 'Sin probabilidades previas en el filtro elegido.' };
     const groups = [0, 25, 50, 75].map((lo) =>
@@ -1436,7 +1453,7 @@ export const CHARTS: Record<string, ChartRender> = {
             points={pts}
             xLabel="Probabilidad prevista (%)"
             yLabel="Victorias reales (%)"
-            label={`Calibración del ${data.isBoca ? 'Elo' : 'predictor'}: sobre la diagonal, el modelo acierta`}
+            label="Calibración del Elo: sobre la diagonal, el modelo acierta"
           />
           <p className="text-xs text-muted">
             Brier promedio: {brier === null ? 'n/d' : brier.toFixed(3)} (0 es perfecto; 0,667 es tirar una moneda entre

@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatDateTime, formatNumber, formatRelativeDays, NOT_AVAILABLE } from './format';
+import { formatDateTime, formatNumber, formatRelativeDays, NOT_AVAILABLE, timeZoneOf } from './format';
 
 describe('formatDateTime', () => {
   it('usa dd/mm/aaaa y la hora de Buenos Aires', () => {
     // 15:30 UTC son las 12:30 en Buenos Aires (UTC-3, sin horario de verano).
     expect(formatDateTime('2026-10-27T15:30:00Z')).toBe('27/10/2026, 12:30');
+  });
+
+  it('escribe la hora local del país del club', () => {
+    // Bogotá es UTC-5: el mismo instante son las 10:30.
+    expect(formatDateTime('2026-10-27T15:30:00Z', timeZoneOf('Colombia'))).toBe('27/10/2026, 10:30');
+    expect(timeZoneOf(null)).toBe('America/Argentina/Buenos_Aires');
+    expect(timeZoneOf('Atlantis')).toBe('America/Argentina/Buenos_Aires');
   });
 
   it('devuelve n/d con valores vacíos o inválidos', () => {

@@ -4,10 +4,10 @@ import Link from 'next/link';
 import { ErrorNotice } from '@/components/error-notice';
 import { AlternativeDetail } from '@/components/models/alternative-detail';
 import { ModelHeader, WaitingData } from '@/components/models/common';
-import { getAlternatives, getMarketValues, getModelRun } from '@/lib/data/models';
+import { getAlternatives, getMarketValues, getModelRun, type StyleRow } from '@/lib/data/models';
 import { getPlayerMaster } from '@/lib/data/players';
 import { parseId } from '@/lib/models/ids';
-import { playerFacts } from '@/lib/models/styles';
+import { MIN_MINUTES, playerFacts } from '@/lib/models/styles';
 import { getSelectedTeam } from '@/lib/selected-team';
 
 export const metadata: Metadata = {
@@ -33,15 +33,29 @@ export default async function AlternativaPage({ params, searchParams }: PageProp
   if (!run.ok) return <ErrorNotice code={run.code} />;
   if (!data.ok) return <ErrorNotice code={data.code} />;
   const same = (x: { playerId: unknown }) => playerId !== null && String(x.playerId) === String(playerId);
-  const target = data.data.styles.find(same);
+  const player = master.ok ? master.data.find(same) : undefined;
+  // Sin perfil de estilo (pocos minutos o liga sin estadísticas), la misma pantalla con lo que se sabe de él.
+  const target: StyleRow | undefined =
+    data.data.styles.find(same) ??
+    (player && {
+      playerId: player.playerId,
+      name: player.name,
+      position: player.position,
+      cluster: -1,
+      label: 'n/d',
+      pc1: 0,
+      pc2: 0,
+      features: {},
+      percentiles: {},
+    });
   const options = data.data.alternatives.filter(same).sort((a, b) => b.similarity - a.similarity);
   const chosen =
-    options.find((a) => a.section === first(raw.seccion) && String(a.rank) === first(raw.opcion)) ?? options[0];
-  if (!run.data || !target || !chosen) {
+    options.find((a) => a.section === first(raw.seccion) && String(a.rank) === first(raw.opcion)) ?? options[0] ?? null;
+  if (!target) {
     return (
       <div className="grid gap-6">
         <ModelHeader title="Alternativas" subtitle={team.name} />
-        <WaitingData title="No hay alternativas para este jugador" message="Puede que no tenga minutos suficientes.">
+        <WaitingData title="No encontramos a este jugador" message={`No está en el plantel de ${team.name}.`}>
           <Link href="/alternativas" className="chip focus-ring w-fit">
             ← Volver a Alternativas
           </Link>
@@ -49,6 +63,10 @@ export default async function AlternativaPage({ params, searchParams }: PageProp
       </div>
     );
   }
+  const empty =
+    run.data?.status === 'ok'
+      ? `${target.name} no tiene alternativas: hacen falta ${String(MIN_MINUTES)} minutos con estadísticas para compararlo (los arqueros no entran).`
+      : (run.data?.message ?? 'Todavía no corrió el pipeline con el paso de modelos.');
   const fact = playerFacts([target], master.ok ? master.data : [], values.ok ? values.data.rows : [], !team.isBoca)[
     String(target.playerId)
   ];
@@ -64,6 +82,7 @@ export default async function AlternativaPage({ params, searchParams }: PageProp
         options={options}
         chosen={chosen}
         styles={data.data.styles}
+        empty={empty}
       />
     </div>
   );

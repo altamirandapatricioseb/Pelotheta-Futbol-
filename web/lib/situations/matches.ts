@@ -1,8 +1,16 @@
 // Partidos de un club con todo lo que usan las tarjetas de Situaciones, armados desde las filas del archivo
 // abierto: resultados (minutos de gol, árbitro, tarjetas), estadísticas de equipo por partido (con goles por
-// tramo de 15'), alineaciones de Promiedos, tabla anual y Elo. La lectura vive en lib/data/archive/situations.ts.
+// tramo de 15'), alineaciones e incidencias de Promiedos, ficha del partido, remates del crudo privado y tabla
+// anual. La lectura vive en lib/data/archive/situations.ts.
 
-import { nameKey, ntile, type SituContext, type SituLine, type SituMatch } from '@/lib/situations/compute';
+import {
+  nameKey,
+  ntile,
+  type SituContext,
+  type SituEvent,
+  type SituLine,
+  type SituMatch,
+} from '@/lib/situations/compute';
 import { annualTable, type StandingLike } from '@/lib/stats/standings';
 
 export interface Tagged<T> {
@@ -57,12 +65,41 @@ export interface LineLike {
   goal_assist?: number | null;
   yellow_card?: number | null;
   red_card?: number | null;
+  /** Minuto en que entró (null si fue titular o la fuente no lo da). */
+  minute_in?: number | null;
 }
 
-export interface StrengthLike {
-  team_name: string;
-  competition: string | null;
-  elo: number | null;
+/** Incidencia de `league_match_event`: `team` es el equipo del jugador (el gol en contra suma para el otro). */
+export interface EventLike {
+  ext_id: string;
+  team: string | null;
+  minute: number | null;
+  added_minute?: number | null;
+  period?: number | null;
+  kind: string;
+}
+
+/** Ficha de `league_match_info`: hora local y formaciones. */
+export interface InfoLike {
+  ext_id: string;
+  home_team: string;
+  kickoff?: string | null;
+  home_formation?: string | null;
+  away_formation?: string | null;
+}
+
+/** Remate de `league_match_shot` (crudo privado). */
+export interface ShotLike {
+  match_date: string;
+  home_team: string;
+  away_team: string;
+  team: string;
+  outcome: string | null;
+  situation?: string | null;
+  body_part?: string | null;
+  /** 0..100: el equipo que remata ataca hacia x = 100. */
+  x?: number | null;
+  y?: number | null;
 }
 
 export interface ClubSituations {
@@ -72,7 +109,7 @@ export interface ClubSituations {
 
 export interface ClubInfo {
   name: string;
-  /** Liga del club (no copa): de ella salen la tabla anual y el Elo. */
+  /** Liga del club (no copa): de ella salen la tabla anual y los árbitros. */
   league: string | null;
   season: string;
   mine: (team: string) => boolean;
@@ -81,6 +118,43 @@ export interface ClubInfo {
 }
 
 const BAND_KEYS = ['00_15', '16_30', '31_45', '46_60', '61_75', '76_90'];
+const dayNumber = (date: string) => Date.parse(`${date}T00:00:00Z`) / 86_400_000;
+
+// Tipo de gol desde el remate, con las claves de `api.team_match_value` de Boca.
+const GOAL_TYPES: [string, (s: ShotLike) => boolean][] = [
+  ['goals_header', (s) => s.body_part === 'cabeza'],
+  ['goals_set_piece', (s) => s.situation === 'pelota_parada'],
+  ['goals_fast_break', (s) => s.situation === 'contraataque'],
+  // Área grande: los últimos 16,5 m de 105 (x ≥ 84) y 40,3 m de ancho de 68 (y entre 20 y 80).
+  ['goals_outside_box', (s) => s.x != null && s.y != null && !(s.x >= 84 && s.y >= 20 && s.y <= 80)],
+];
+
+/**
+ * Goles por tipo de cada partido del club (cabeza, pelota parada, contraataque, de afuera; `_against` los del
+ * rival) desde los remates del crudo privado. Solo los partidos con remates: sin ellos no hay dato (no 0).
+ * Bzzoiro fecha en UTC: un partido nocturno cae un día después, así que se busca la fecha y si no, la anterior.
+ */
+export function shotGoalStats(
+  shots: readonly ShotLike[],
+  mine: (team: string) => boolean,
+  matches: readonly { id: string; date: string }[],
+): Map<string, Record<string, number>> {
+  const out = new Map<string, Record<string, number>>();
+  for (const sh of shots) {
+    if (!mine(sh.home_team) && !mine(sh.away_team)) continue;
+    const day = dayNumber(sh.match_date);
+    const m = matches.find((x) => dayNumber(x.date) === day) ?? matches.find((x) => dayNumber(x.date) === day - 1);
+    if (!m) continue;
+    const counts =
+      out.get(m.id) ?? Object.fromEntries(GOAL_TYPES.flatMap(([k]) => [[k, 0] as const, [`${k}_against`, 0] as const]));
+    if (sh.outcome === 'gol') {
+      const side = mine(sh.team) ? '' : '_against';
+      for (const [k, is] of GOAL_TYPES) if (is(sh)) counts[`${k}${side}`] = (counts[`${k}${side}`] ?? 0) + 1;
+    }
+    out.set(m.id, counts);
+  }
+  return out;
+}
 
 /** Lista JSON de minutos; null si no es una lista de números. */
 function minutes(json: string | null | undefined): number[] | null {
@@ -118,7 +192,9 @@ export function clubSituations(
     teamMatches: Tagged<TeamMatchLike>[];
     lines: Tagged<LineLike>[];
     standings: Tagged<StandingLike>[];
-    strengths: Tagged<StrengthLike>[];
+    events?: Tagged<EventLike>[];
+    info?: Tagged<InfoLike>[];
+    shots?: Tagged<ShotLike>[];
   },
   club: ClubInfo,
 ): ClubSituations {
@@ -221,10 +297,52 @@ export function clubSituations(
         goals: l.goals ?? 0,
         assists: l.goal_assist ?? 0,
         booked: (l.yellow_card ?? 0) + (l.red_card ?? 0) > 0,
+        minuteIn: l.minute_in ?? null,
       },
     ]);
   }
   for (const m of matches.values()) m.lineup = lineups.get(m.id) ?? null;
+
+  // Incidencias: una liga que publica alguna las publica todas (un partido sin incidencias tiene []).
+  const evented = new Set((src.events ?? []).map((e) => e.league));
+  const events = new Map<string, SituEvent[]>();
+  for (const { row: e } of src.events ?? []) {
+    if (e.minute === null) continue;
+    const ownGoal = e.kind === 'gol_en_contra';
+    events.set(e.ext_id, [
+      ...(events.get(e.ext_id) ?? []),
+      {
+        kind: e.kind,
+        minute: e.minute,
+        added: e.added_minute ?? 0,
+        period: e.period ?? 1,
+        mine: mine(e.team ?? '') !== ownGoal,
+      },
+    ]);
+  }
+  const leagueOf = new Map(
+    [...results, ...inSeason(src.teamMatches)].map(({ row, league }) => [row.ext_id ?? '', league]),
+  );
+  for (const m of matches.values()) {
+    if (!events.has(m.id) && !evented.has(leagueOf.get(m.id) ?? null)) continue;
+    m.events = events.get(m.id) ?? [];
+    // Rojas desde las incidencias cuando la planilla no las da.
+    const reds = m.events.filter((e) => e.kind === 'roja' || e.kind === 'segunda_amarilla');
+    m.reds ??= { for: reds.filter((e) => e.mine).length, against: reds.filter((e) => !e.mine).length };
+  }
+  for (const { row: i } of src.info ?? []) {
+    const m = matches.get(i.ext_id);
+    if (!m) continue;
+    m.kickoff = i.kickoff ?? null;
+    m.formation = (mine(i.home_team) ? i.home_formation : i.away_formation) ?? null;
+  }
+  // Goles por tipo desde los remates del partido (crudo privado).
+  const byType = shotGoalStats(
+    (src.shots ?? []).map((s) => s.row),
+    mine,
+    [...matches.values()],
+  );
+  for (const m of matches.values()) m.stats = { ...byType.get(m.id), ...m.stats };
 
   // Tabla anual de la liga del club: puesto de cada rival y tercio de goles recibidos por partido.
   const table = annualTable(src.standings.filter((s) => s.league === club.league).map((s) => s.row)) ?? [];
@@ -248,14 +366,6 @@ export function clubSituations(
       rank: new Map(table.flatMap((r) => (r.rank === null ? [] : [[nameKey(r.team_name), r.rank]]))),
       tableSize: table.length,
       conceded: new Map(perGame.map((r, i) => [r.key, thirds[i] ?? 2])),
-      // Elo de la tabla de liga (las otras filas son de zonas o copas).
-      elo: new Map(
-        src.strengths.flatMap(({ row, league }) =>
-          league === club.league && row.competition === 'liga' && row.elo !== null
-            ? [[nameKey(row.team_name), row.elo]]
-            : [],
-        ),
-      ),
       refereeYellows: new Map([...cards].map(([ref, ys]) => [ref, sum(ys) / ys.length])),
     },
   };

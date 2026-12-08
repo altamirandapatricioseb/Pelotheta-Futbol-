@@ -139,7 +139,11 @@ export function PlayerPicker({
       </div>
       {open ? (
         <ul id={listId} role="listbox" aria-label={label} className="picker__list">
-          {groups.length === 0 ? <li className="picker__empty">Ningún jugador con ese nombre.</li> : null}
+          {groups.length === 0 ? (
+            <li className="picker__empty">
+              {players.length ? 'Ningún jugador con ese nombre.' : 'Sin jugadores con partidos en este período.'}
+            </li>
+          ) : null}
           {groups.map((g) => (
             <li key={g.line} role="presentation">
               <p className="picker__group" aria-hidden="true">

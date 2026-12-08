@@ -72,9 +72,13 @@ export function VerdictIcon({ verdict }: { verdict: Verdict | null }) {
 
 const numeric = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
+/** Ejes mínimos de un radar: con menos, la tarjeta queda con su estado vacío. */
+export const RADAR_MIN = 3;
+
 /**
  * Radares de la categoría: lo principal (estadísticas `clave` del catálogo), la eficacia
- * (porcentajes y cocientes) y el volumen (el resto). Cada uno de 3 a 8 ejes.
+ * (porcentajes y cocientes) y el volumen (el resto). Hasta 8 ejes; los tres salen siempre y el que
+ * tiene menos de 3 se dibuja vacío.
  */
 export function categoryRadars(rows: readonly StatComparison[]): { title: string; rows: StatComparison[] }[] {
   const usable = rows.filter((r) => !r.missing && r.percentile !== null);
@@ -85,7 +89,7 @@ export function categoryRadars(rows: readonly StatComparison[]): { title: string
     return out;
   };
   let main = take(usable.filter((r) => r.stat.key));
-  if (main.length < 3) {
+  if (main.length < RADAR_MIN) {
     for (const r of main) used.delete(r.stat.id);
     main = take(usable);
   }
@@ -95,7 +99,7 @@ export function categoryRadars(rows: readonly StatComparison[]): { title: string
     { title: 'Lo principal', rows: main },
     { title: 'Eficacia (porcentajes)', rows: ratio },
     { title: 'Volumen y más', rows: volume },
-  ].filter((g) => g.rows.length >= 3);
+  ];
 }
 
 interface CompareSectionProps {
@@ -164,17 +168,17 @@ export function CompareSection({ section, rows, labels, groups, pool, main, per9
         </span>
       </div>
 
-      {radars.length ? (
-        <div className="cmp-radars">
-          {radars.map((g, gi) => (
-            <article key={g.title} className="chart-card">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="text-base font-bold">{g.title}</h3>
-                  <p className="text-xs text-muted">
-                    Percentil en el grupo de comparación (100 = el mejor del plantel en su tipo).
-                  </p>
-                </div>
+      <div className="cmp-radars">
+        {radars.map((g, gi) => (
+          <article key={g.title} className="chart-card">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold">{g.title}</h3>
+                <p className="text-xs text-muted">
+                  Percentil en el grupo de comparación (100 = el mejor del plantel en su tipo).
+                </p>
+              </div>
+              {g.rows.length >= RADAR_MIN ? (
                 <button
                   type="button"
                   className="icon-button focus-ring"
@@ -186,7 +190,9 @@ export function CompareSection({ section, rows, labels, groups, pool, main, per9
                   <ImageIcon size={18} aria-hidden="true" />
                   <span className="sr-only">Descargar PNG</span>
                 </button>
-              </div>
+              ) : null}
+            </div>
+            {g.rows.length >= RADAR_MIN ? (
               <div
                 ref={(el) => {
                   radarRefs.current[gi] = el;
@@ -207,104 +213,112 @@ export function CompareSection({ section, rows, labels, groups, pool, main, per9
                   label={`${g.title} de ${section.name}: percentiles de ${main.name} y sus referencias`}
                 />
               </div>
-            </article>
-          ))}
-        </div>
-      ) : null}
+            ) : (
+              <p className="text-sm text-muted">
+                Hacen falta {RADAR_MIN} estadísticas con dato para el radar
+                {g.rows.length ? ` (hay ${String(g.rows.length)})` : ''}.
+              </p>
+            )}
+          </article>
+        ))}
+      </div>
 
-      {withData.length ? (
-        <article className="chart-card">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="view-switch" role="group" aria-label={`Gráfico de ${section.name}`}>
-              {(Object.keys(CHART_LABEL) as ChartKind[]).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className="view-switch__button focus-ring"
-                  aria-pressed={chart === k}
-                  onClick={() => {
-                    setChart(k);
-                  }}
-                >
-                  {CHART_LABEL[k]}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              className="icon-button focus-ring"
-              title="Descargar PNG"
-              onClick={() => {
-                png(chartRef.current, `${section.id}-${chart}`);
-              }}
-            >
-              <ImageIcon size={18} aria-hidden="true" />
-              <span className="sr-only">Descargar PNG</span>
-            </button>
+      <article className="chart-card">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="view-switch" role="group" aria-label={`Gráfico de ${section.name}`}>
+            {(Object.keys(CHART_LABEL) as ChartKind[]).map((k) => (
+              <button
+                key={k}
+                type="button"
+                className="view-switch__button focus-ring"
+                aria-pressed={chart === k}
+                onClick={() => {
+                  setChart(k);
+                }}
+              >
+                {CHART_LABEL[k]}
+              </button>
+            ))}
           </div>
-          <p className="text-xs text-muted">
-            {chart === 'divergentes'
-              ? 'Cuánto más (verde) o menos (rojo) que cada referencia, en %. A la derecha siempre es mejor.'
-              : chart === 'agrupadas'
-                ? `Verde: ${playerName}. Cada referencia con su color. Cada fila con su propia escala.`
-                : `Punto verde: ${playerName}. Línea: ${vs?.long ?? 'la referencia'}${vs?.player ? ' (violeta)' : ''}. A la derecha siempre es mejor.`}{' '}
-            Doble clic en una fila: el desglose de esa estadística.
-          </p>
-          <div ref={chartRef}>
-            {chart === 'divergentes' ? (
-              <DivergingBars
-                rows={withData.map((r) => ({
+          <button
+            type="button"
+            className="icon-button focus-ring"
+            title="Descargar PNG"
+            onClick={() => {
+              png(chartRef.current, `${section.id}-${chart}`);
+            }}
+          >
+            <ImageIcon size={18} aria-hidden="true" />
+            <span className="sr-only">Descargar PNG</span>
+          </button>
+        </div>
+        <p className="text-xs text-muted">
+          {chart === 'divergentes'
+            ? 'Cuánto más (verde) o menos (rojo) que cada referencia, en %. A la derecha siempre es mejor.'
+            : chart === 'agrupadas'
+              ? `Verde: ${playerName}. Cada referencia con su color. Cada fila con su propia escala.`
+              : `Punto verde: ${playerName}. Línea: ${vs?.long ?? 'la referencia'}${vs?.player ? ' (violeta)' : ''}. A la derecha siempre es mejor.`}{' '}
+          Doble clic en una fila: el desglose de esa estadística.
+        </p>
+        <div ref={chartRef}>
+          {withData.length === 0 ? (
+            <p className="text-sm text-muted">
+              {playerName} no tiene ninguna estadística de {section.name.toLocaleLowerCase('es-AR')} con dato en este
+              período.
+            </p>
+          ) : chart === 'divergentes' ? (
+            <DivergingBars
+              rows={withData.map((r) => ({
+                id: r.stat.id,
+                label: r.stat.name,
+                higherIsBetter: r.stat.higherIsBetter,
+                cells: r.refs.map((c) => ({
+                  diffPct: c.diffPct,
+                  text: c.value === null ? 'sin datos' : `${diffText(c.diff, r.stat, per90)} (${pctText(c.diffPct)})`,
+                })),
+              }))}
+              refs={refs}
+              onOpen={onOpen}
+              label={`Diferencia porcentual de ${main.name} contra cada referencia en ${section.name}`}
+            />
+          ) : chart === 'agrupadas' ? (
+            <GroupedBars
+              rows={withData.map((r) => ({
+                id: r.stat.id,
+                label: r.stat.name,
+                values: [r.player, ...r.refs.map((c) => c.value)],
+                texts: [fmt(r.player, r.stat), ...r.refs.map((c) => fmt(c.value, r.stat))],
+              }))}
+              refs={refs}
+              player={playerName}
+              onOpen={onOpen}
+              label={`${main.name} contra cada referencia en ${section.name}`}
+            />
+          ) : (
+            <BulletChart
+              rows={withData.map((r) => {
+                const values = rangeMembers
+                  .map((p) => playerValue(p, r.stat, per90))
+                  .filter((v): v is number => numeric(v));
+                return {
                   id: r.stat.id,
                   label: r.stat.name,
                   higherIsBetter: r.stat.higherIsBetter,
-                  cells: r.refs.map((c) => ({
-                    diffPct: c.diffPct,
-                    text: c.value === null ? 'sin datos' : `${diffText(c.diff, r.stat, per90)} (${pctText(c.diffPct)})`,
-                  })),
-                }))}
-                refs={refs}
-                onOpen={onOpen}
-                label={`Diferencia porcentual de ${main.name} contra cada referencia en ${section.name}`}
-              />
-            ) : chart === 'agrupadas' ? (
-              <GroupedBars
-                rows={withData.map((r) => ({
-                  id: r.stat.id,
-                  label: r.stat.name,
-                  values: [r.player, ...r.refs.map((c) => c.value)],
-                  texts: [fmt(r.player, r.stat), ...r.refs.map((c) => fmt(c.value, r.stat))],
-                }))}
-                refs={refs}
-                player={playerName}
-                onOpen={onOpen}
-                label={`${main.name} contra cada referencia en ${section.name}`}
-              />
-            ) : (
-              <BulletChart
-                rows={withData.map((r) => {
-                  const values = rangeMembers
-                    .map((p) => playerValue(p, r.stat, per90))
-                    .filter((v): v is number => numeric(v));
-                  return {
-                    id: r.stat.id,
-                    label: r.stat.name,
-                    higherIsBetter: r.stat.higherIsBetter,
-                    player: r.player,
-                    playerText: fmt(r.player, r.stat),
-                    reference: r.refs[0]?.value ?? null,
-                    referenceText: fmt(r.refs[0]?.value ?? null, r.stat),
-                    range: vs?.player ? null : quartiles(values),
-                  };
-                })}
-                reference={refs[0] ?? { label: 'Referencia', slot: 4 }}
-                player={playerName}
-                onOpen={onOpen}
-                label={`${main.name} sobre el rango de ${vs?.long ?? 'la referencia'} en ${section.name}`}
-              />
-            )}
-          </div>
-        </article>
-      ) : null}
+                  player: r.player,
+                  playerText: fmt(r.player, r.stat),
+                  reference: r.refs[0]?.value ?? null,
+                  referenceText: fmt(r.refs[0]?.value ?? null, r.stat),
+                  range: vs?.player ? null : quartiles(values),
+                };
+              })}
+              reference={refs[0] ?? { label: 'Referencia', slot: 4 }}
+              player={playerName}
+              onOpen={onOpen}
+              label={`${main.name} sobre el rango de ${vs?.long ?? 'la referencia'} en ${section.name}`}
+            />
+          )}
+        </div>
+      </article>
 
       <div className="data-table-wrap">
         <table

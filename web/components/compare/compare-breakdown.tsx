@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useMemo, useState } from 'react';
 
 import { BarChart, LineChart, type Slot } from '@/components/charts/primitives';
+import { ErrorNotice } from '@/components/error-notice';
 import { bins, rolling } from '@/lib/charts/transform';
 import {
   aggregate,
@@ -14,6 +15,7 @@ import {
   type WindowGroup,
 } from '@/lib/compare/breakdown';
 import { sectionOf, SECTIONS } from '@/lib/compare/compare';
+import type { ErrorCode } from '@/lib/errors';
 import { NOT_AVAILABLE } from '@/lib/format';
 import { formatStat, type PlayerRow, type StatDef } from '@/lib/stats/catalog';
 
@@ -37,12 +39,23 @@ interface CompareBreakdownProps {
   /** Nombre del club elegido, para los textos. */
   teamName: string;
   loading: boolean;
+  /** La serie no se pudo leer: se muestra el aviso en vez de «Cargando…» para siempre. */
+  error?: ErrorCode | null;
 }
 
 type Side = 'a' | 'b';
 const RESULTS: Record<string, string> = { G: 'Victoria', E: 'Empate', P: 'Derrota' };
 const day = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
 const fullDate = (iso: string) => iso.split('-').reverse().join('/');
+// Las cinco divisiones con gráfico de barras: la tarjeta está siempre, con o sin partidos.
+const BAR_GROUPS = [
+  ['competicion', 'Por competición'],
+  ['resultado', 'Por resultado del equipo'],
+  ['localia', 'Local y visitante'],
+  ['titularidad', 'Titular o suplente'],
+  ['mes', 'Por mes'],
+] as const;
+const EMPTY = 'Sin partidos con dato en esta división.';
 
 /**
  * Desglose de una estadística dentro de Comparar (9.7 y 9.8): el jugador principal (verde) y, si
@@ -60,6 +73,7 @@ export function CompareBreakdown({
   data,
   loading,
   teamName,
+  error = null,
 }: CompareBreakdownProps) {
   const [competition, setCompetition] = useState('');
   const [venue, setVenue] = useState<'' | 'local' | 'visitante'>('');
@@ -138,7 +152,7 @@ export function CompareBreakdown({
   const season = { a: aggregate(series.a, stat), b: aggregate(series.b, stat) };
   const merged = mergeMatches(series.a, series.b).filter((m) => !both || (m.playedA && m.playedB));
   const chrono = mergeMatches(series.a, series.b).toReversed();
-  const groupIds = [...new Set([...windows.a, ...windows.b].map((g) => g.id))];
+  const groupIds = [...new Set([...windows.a, ...windows.b].flatMap((g) => (g.windows.length ? [g.id] : [])))];
   const groupOf = (side: Side, id: string) => windows[side].find((g) => g.id === id);
   const better = (a: number | null, b: number | null) =>
     a === null || b === null || a === b
@@ -173,6 +187,7 @@ export function CompareBreakdown({
     };
   };
   const allValues = [...series.a, ...series.b].flatMap((p) => (p.value === null ? [] : [p.value]));
+  const empty = <p className="text-sm text-muted">{EMPTY}</p>;
   const common = bins(allValues, Math.min(8, Math.max(3, Math.ceil(Math.sqrt(allValues.length || 1)))));
   const histogram = players.map((p) => ({
     id: p.side,
@@ -275,12 +290,17 @@ export function CompareBreakdown({
         </div>
       </header>
 
-      {loading || !data ? (
+      {error ? (
+        <ErrorNotice code={error} />
+      ) : loading || !data ? (
         <p className="text-sm text-muted">Cargando los partidos…</p>
-      ) : series.a.length + series.b.length === 0 ? (
-        <p className="under-construction text-muted">Sin partidos con dato para esta estadística con estos filtros.</p>
       ) : (
         <>
+          {allValues.length === 0 ? (
+            <p className="under-construction text-muted">
+              Sin partidos con dato para esta estadística con estos filtros: los gráficos y las ventanas quedan vacíos.
+            </p>
+          ) : null}
           <section aria-labelledby="desglose-graficos" className="grid gap-3">
             <h3 id="desglose-graficos" className="text-lg font-bold">
               Gráficos
@@ -288,25 +308,29 @@ export function CompareBreakdown({
             <div className="cmp-breakdown-charts">
               <article className="chart-card cmp-breakdown-wide">
                 <h4 className="text-base font-bold">Partido a partido</h4>
-                <LineChart
-                  labels={chrono.map((m) => day(m.date))}
-                  series={[
-                    ...players.map((p) => ({
-                      id: p.side,
-                      label: p.name,
-                      slot: p.slot,
-                      values: chrono.map((m) => (p.side === 'a' ? m.a : m.b)),
-                    })),
-                    ...mediaLines.map((m) => ({
-                      id: m.id,
-                      label: `${m.label} (media)`,
-                      slot: m.slot,
-                      values: chrono.map(() => m.value),
-                    })),
-                  ]}
-                  includeZero={false}
-                  label={`${stat.name} en cada partido: ${players.map((p) => p.name).join(' y ')}, con las medias elegidas`}
-                />
+                {allValues.length === 0 ? (
+                  empty
+                ) : (
+                  <LineChart
+                    labels={chrono.map((m) => day(m.date))}
+                    series={[
+                      ...players.map((p) => ({
+                        id: p.side,
+                        label: p.name,
+                        slot: p.slot,
+                        values: chrono.map((m) => (p.side === 'a' ? m.a : m.b)),
+                      })),
+                      ...mediaLines.map((m) => ({
+                        id: m.id,
+                        label: `${m.label} (media)`,
+                        slot: m.slot,
+                        values: chrono.map(() => m.value),
+                      })),
+                    ]}
+                    includeZero={false}
+                    label={`${stat.name} en cada partido: ${players.map((p) => p.name).join(' y ')}, con las medias elegidas`}
+                  />
+                )}
                 <p className="text-xs text-muted">
                   Cada punto es un partido de {teamName}; si un jugador no jugó, su línea salta ese partido. Las líneas
                   planas son las medias por partido.
@@ -314,46 +338,53 @@ export function CompareBreakdown({
               </article>
               <article className="chart-card">
                 <h4 className="text-base font-bold">Promedio móvil de 5 partidos</h4>
-                <LineChart
-                  labels={chrono.map((m) => day(m.date))}
-                  series={players.map((p) => ({
-                    id: p.side,
-                    label: p.name,
-                    slot: p.slot,
-                    values: rolling(
-                      chrono.map((m) => (p.side === 'a' ? m.a : m.b)),
-                      5,
-                    ),
-                  }))}
-                  includeZero={false}
-                  label={`Promedio de los últimos 5 partidos de ${stat.name}`}
-                />
+                {allValues.length === 0 ? (
+                  empty
+                ) : (
+                  <LineChart
+                    labels={chrono.map((m) => day(m.date))}
+                    series={players.map((p) => ({
+                      id: p.side,
+                      label: p.name,
+                      slot: p.slot,
+                      values: rolling(
+                        chrono.map((m) => (p.side === 'a' ? m.a : m.b)),
+                        5,
+                      ),
+                    }))}
+                    includeZero={false}
+                    label={`Promedio de los últimos 5 partidos de ${stat.name}`}
+                  />
+                )}
               </article>
-              {common.length ? (
-                <article className="chart-card">
-                  <h4 className="text-base font-bold">Distribución</h4>
+              <article className="chart-card">
+                <h4 className="text-base font-bold">Distribución</h4>
+                {common.length ? (
                   <BarChart
                     labels={common.map((b) => `${fmt(b.from)} a ${fmt(b.to)}`)}
                     series={histogram}
                     label="Cantidad de partidos por rango de valor"
                   />
-                </article>
-              ) : null}
-              {(['competicion', 'resultado', 'localia', 'titularidad', 'mes'] as const).flatMap((id) => {
+                ) : (
+                  empty
+                )}
+              </article>
+              {BAR_GROUPS.map(([id, title]) => {
                 const g = groupBars(id);
-                const title = groupOf('a', id)?.title ?? groupOf('b', id)?.title;
-                return g.labels.length >= 2 && title ? (
+                return (
                   <article key={id} className="chart-card">
                     <h4 className="text-base font-bold">{title}</h4>
-                    <BarChart
-                      labels={g.labels}
-                      series={g.series}
-                      format={(v) => fmt(v)}
-                      label={`${stat.name} ${title.toLocaleLowerCase('es-AR')}`}
-                    />
+                    {g.series.some((x) => x.values.some((v) => v !== null)) ? (
+                      <BarChart
+                        labels={g.labels}
+                        series={g.series}
+                        format={(v) => fmt(v)}
+                        label={`${stat.name} ${title.toLocaleLowerCase('es-AR')}`}
+                      />
+                    ) : (
+                      empty
+                    )}
                   </article>
-                ) : (
-                  []
                 );
               })}
             </div>
@@ -414,7 +445,7 @@ export function CompareBreakdown({
                             <tr key={key}>
                               <th scope="row">{label}</th>
                               <td>
-                                {wa ? (
+                                {wa?.n ? (
                                   <>
                                     <span className="font-bold">{fmt(wa.value)}</span>{' '}
                                     <span className="text-xs text-muted">
@@ -428,7 +459,7 @@ export function CompareBreakdown({
                               {other ? (
                                 <>
                                   <td>
-                                    {wb ? (
+                                    {wb?.n ? (
                                       <>
                                         <span className="font-bold">{fmt(wb.value)}</span>{' '}
                                         <span className="text-xs text-muted">
@@ -506,6 +537,13 @@ export function CompareBreakdown({
                   </tr>
                 </thead>
                 <tbody>
+                  {merged.length === 0 ? (
+                    <tr>
+                      <td colSpan={other ? 7 : 5} className="text-muted">
+                        Sin partidos con estos filtros.
+                      </td>
+                    </tr>
+                  ) : null}
                   {merged.map((m) => (
                     <tr key={m.matchId}>
                       <th scope="row">

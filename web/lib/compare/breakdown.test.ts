@@ -114,3 +114,38 @@ describe('partidos de los dos jugadores', () => {
     ]);
   });
 });
+
+describe('ventanas sin partidos', () => {
+  it('las fijas quedan con n = 0 y las de los partidos (mes, competición, rival) vacías', () => {
+    const groups = breakdownWindows([], stat(), '');
+    const keys = (id: string) => groups.find((g) => g.id === id)?.windows.map((w) => [w.key, w.n, w.value]);
+    expect(keys('recientes')).toEqual([
+      ['u1', 0, null],
+      ['u3', 0, null],
+      ['u5', 0, null],
+      ['u10', 0, null],
+      ['temporada', 0, null],
+    ]);
+    expect(keys('dias')).toHaveLength(5);
+    expect(keys('localia')).toEqual([
+      ['local', 0, null],
+      ['visitante', 0, null],
+    ]);
+    expect(keys('resultado')).toHaveLength(3);
+    expect(keys('titularidad')).toHaveLength(2);
+    expect(keys('mes')).toEqual([]);
+    expect(keys('competicion')).toEqual([]);
+  });
+
+  it('una división sin partidos queda con n = 0 aunque las otras tengan', () => {
+    const groups = breakdownWindows(
+      points.filter((p) => p.result !== 'E'),
+      stat(),
+      '2026-09-15',
+    );
+    expect(groups.find((g) => g.id === 'resultado')?.windows.find((w) => w.key === 'E')).toMatchObject({
+      n: 0,
+      value: null,
+    });
+  });
+});

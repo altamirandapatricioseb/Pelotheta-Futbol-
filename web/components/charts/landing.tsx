@@ -59,6 +59,7 @@ const CATEGORY_SOURCE: Record<string, string> = {
 };
 const CHART_SOURCE: Record<string, string> = {
   g02: 'Promiedos (Tabla Anual)',
+  g03: 'Promiedos (partidos de la liga)',
   g19: 'StrikerAPI (liga)',
   g57: 'Promiedos (goleadores de la liga)',
   g58: 'Promiedos (partidos de la liga)',
@@ -80,6 +81,12 @@ const CLUB_CATEGORY_SOURCE: Record<string, string> = {
 };
 const CLUB_CHART_SOURCE: Record<string, string> = {
   g02: 'Promiedos (tabla anual de la liga)',
+  g03: 'Promiedos (partidos de la liga)',
+  g19: 'Bzzoiro y ScoutingStats (liga)',
+  g76: `Promiedos (${String(SEASON - 1)} y ${String(SEASON)})`,
+  g85: 'Promiedos',
+  g86: 'Promiedos',
+  g87: 'ScoutingStats',
   g57: 'Promiedos (goleadores de la liga)',
   g58: 'Promiedos (partidos de la liga)',
   g108: 'transfermarkt-datasets y modelo de valor propio',
@@ -216,7 +223,7 @@ function tiles(category: string, ctx: ChartContext): Tile[] {
         { label: 'xPts propio', value: total(ms, 'eq_xpts'), format: dec1 },
         { label: 'Puntos reales', value: n ? ms.reduce((a, m) => a + pts(m), 0) : null, format: int },
         {
-          label: data.isBoca ? 'Brier medio del Elo' : 'Brier medio del predictor',
+          label: 'Brier medio del Elo',
           value: mean(ms, 'eq_brier'),
           format: dec2,
           hint: '0 es perfecto',

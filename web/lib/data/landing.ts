@@ -1,5 +1,12 @@
 import 'server-only';
 
+import {
+  projectionDetailFrom,
+  seasonPoints,
+  tableEvolution,
+  type LeagueGame,
+  type TablePoint,
+} from '@/lib/charts/club-landing';
 import { getCatalog } from '@/lib/data/catalog';
 import { getFreshness } from '@/lib/data/freshness';
 import { getPlayerMaster } from '@/lib/data/players';
@@ -32,7 +39,7 @@ export interface Shot {
 export interface LandingData {
   /** Club elegido, para los rótulos («Goles de River Plate»). */
   team: string;
-  /** Boca tiene fuentes propias (StrikerAPI, Elo); cambia los pies de fuente y algunos rótulos. */
+  /** Boca tiene fuentes propias (StrikerAPI, Statshub): solo cambian los pies de fuente. */
   isBoca: boolean;
   matches: TeamMatchRow[];
   players: PlayerRow[];
@@ -49,6 +56,8 @@ export interface LandingData {
   leaders: { name: string; team: string; value: number }[];
   referees: { name: string; games: number; yellow: number; red: number | null; fouls: number | null }[];
   previousSeason: { date: string; points: number }[];
+  /** Posición en la tabla del torneo después de cada partido del club (gráfico 3). */
+  tableEvolution: TablePoint[];
   /** Puntos por partido promedio de la tabla anual de la liga del club. */
   leaguePpg: number | null;
   /** Parámetros vigentes de los modelos propios (`api.projection_param`). */
@@ -84,16 +93,20 @@ async function all<T>(query: (from: number, to: number) => PromiseLike<{ data: T
 
 /** Todo lo que necesita la landing del club elegido en una sola carga; null si la fuente no respondió. */
 export async function getLandingData(team: SelectedTeam): Promise<LandingData | null> {
-  const [matches, players, playerCatalog, teamCatalog, windowValues, clubs, values, predictions] = await Promise.all([
-    getTeamMatches(team),
-    getPlayerMaster(team, 'todas'),
-    getCatalog('player'),
-    getCatalog('team'),
-    getTeamWindowValues(team),
-    getLeagueClubs(team),
-    getMarketValues(team),
-    getPredictions(team),
-  ]);
+  const api = createApiClient();
+  const [matches, players, playerCatalog, teamCatalog, windowValues, clubs, values, predictions, params] =
+    await Promise.all([
+      getTeamMatches(team),
+      getPlayerMaster(team, 'todas'),
+      getCatalog('player'),
+      getCatalog('team'),
+      getTeamWindowValues(team),
+      getLeagueClubs(team),
+      getMarketValues(team),
+      getPredictions(team),
+      // Parámetros de los modelos propios: son los mismos para cualquier club.
+      api.from('projection_param').select('param, value').limit(100),
+    ]);
   if (!matches.ok || !players.ok || !playerCatalog.ok || !teamCatalog.ok) return null;
   const common = {
     team: team.name,
@@ -111,27 +124,19 @@ export async function getLandingData(team: SelectedTeam): Promise<LandingData | 
       clubs: predictions.ok ? predictions.data.strengths.filter((s) => s.competition === 'liga') : [],
       teamName: predictions.ok ? predictions.data.teamName : team.name,
     },
+    params: Object.fromEntries(
+      (params.data ?? []).flatMap((r) =>
+        r.param && r.value !== null && Number.isFinite(r.value) ? [[r.param, r.value]] : [],
+      ),
+    ),
   };
 
   if (!team.isBoca) {
     const archive = await getArchiveLanding(team, matches.data);
     if (!archive.ok) return null;
-    // Remates con coordenadas, formaciones, momentum, la temporada anterior y el detalle de las
-    // métricas propias solo existen para Boca: esos gráficos muestran su «sin datos».
-    return {
-      ...common,
-      ...archive.data,
-      shots: [],
-      formations: {},
-      momentum: [],
-      previousSeason: [],
-      params: {},
-      projectionDetail: {},
-      metricSeries: {},
-    };
+    return { ...common, ...archive.data };
   }
 
-  const api = createApiClient();
   const [
     freshness,
     shots,
@@ -142,7 +147,7 @@ export async function getLandingData(team: SelectedTeam): Promise<LandingData | 
     referees,
     previous,
     table,
-    params,
+    games,
     situ,
     metric,
     detail,
@@ -182,7 +187,7 @@ export async function getLandingData(team: SelectedTeam): Promise<LandingData | 
     api
       .from('league_result')
       .select('match_date, home_team, away_team, home_goals, away_goals, source')
-      .eq('season', 2025)
+      .eq('season', SEASON - 1)
       .or(`home_team.eq.${team.name},away_team.eq.${team.name}`)
       .order('match_date')
       .limit(100),
@@ -192,7 +197,18 @@ export async function getLandingData(team: SelectedTeam): Promise<LandingData | 
       .eq('season', SEASON)
       .like('table_name', 'Tabla Anual%')
       .limit(60),
-    api.from('projection_param').select('param, value').limit(100),
+    all((a, b) =>
+      api
+        .from('league_result')
+        .select('match_date, stage, home_team, away_team, home_goals, away_goals, source')
+        .eq('season', SEASON)
+        .order('match_date')
+        .order('source')
+        .order('home_team')
+        .range(a, b)
+        // `stage` está en la vista (migración 20261126120000) pero no en los tipos generados.
+        .overrideTypes<LeagueGame[], { merge: false }>(),
+    ),
     api
       .from('situational_result')
       .select('card_id, param_value, param_order, n, w, d, l, ppg')
@@ -228,16 +244,15 @@ export async function getLandingData(team: SelectedTeam): Promise<LandingData | 
     const byMatch = (playerMatches[String(r.player_id)] ??= {});
     (byMatch[String(r.match_id)] ??= {})[r.key] = r.value;
   }
-  // Temporada anterior (liga 2025): un partido por fecha aunque lo traigan dos fuentes.
-  const seen = new Set<string>();
-  const previousSeason = (previous.data ?? []).flatMap((r) => {
-    if (!r.match_date || r.home_goals === null || r.away_goals === null || seen.has(r.match_date)) return [];
-    seen.add(r.match_date);
-    const home = r.home_team === team.name;
-    const gf = home ? r.home_goals : r.away_goals;
-    const ga = home ? r.away_goals : r.home_goals;
-    return [{ date: r.match_date, points: gf > ga ? 3 : gf === ga ? 1 : 0 }];
-  });
+  const isBoca = (name: string) => name === team.name;
+  const known = <T extends { match_date: string | null; home_team: string | null; away_team: string | null }>(
+    rows: readonly T[],
+  ) =>
+    rows.flatMap((r) =>
+      r.match_date && r.home_team && r.away_team
+        ? [{ ...r, match_date: r.match_date, home_team: r.home_team, away_team: r.away_team }]
+        : [],
+    );
 
   return {
     ...common,
@@ -284,17 +299,14 @@ export async function getLandingData(team: SelectedTeam): Promise<LandingData | 
           ]
         : [],
     ),
-    previousSeason,
+    // Temporada anterior (liga 2025): un partido por fecha aunque lo traigan dos fuentes.
+    previousSeason: seasonPoints(known(previous.data ?? []), isBoca),
+    tableEvolution: tableEvolution(games, isBoca),
     leaguePpg: (() => {
       const rows = (table.data ?? []).filter((r) => r.played && r.points !== null);
       const played = rows.reduce((a, r) => a + (r.played ?? 0), 0);
       return played ? rows.reduce((a, r) => a + (r.points ?? 0), 0) / played : null;
     })(),
-    params: Object.fromEntries(
-      (params.data ?? []).flatMap((r) =>
-        r.param && r.value !== null && Number.isFinite(r.value) ? [[r.param, r.value]] : [],
-      ),
-    ),
     situations: (situ.data ?? []).reduce<LandingData['situations']>((acc, r) => {
       if (r.card_id && r.param_value) {
         (acc[r.card_id] ??= []).push({
@@ -315,17 +327,7 @@ export async function getLandingData(team: SelectedTeam): Promise<LandingData | 
       }
       return acc;
     }, {}),
-    projectionDetail: (detail.data ?? []).reduce<LandingData['projectionDetail']>((acc, r) => {
-      if (r.player_id === null || !r.detail || typeof r.detail !== 'object' || Array.isArray(r.detail)) return acc;
-      const entry = (acc[String(r.player_id)] ??= { components: {}, parts: {} });
-      const numbers = (v: unknown) =>
-        v && typeof v === 'object' && !Array.isArray(v)
-          ? Object.fromEntries(Object.entries(v).filter((e): e is [string, number] => typeof e[1] === 'number'))
-          : {};
-      if (r.stat_id === 'rendimiento_indice') entry.components = numbers(r.detail.componentes);
-      if (r.stat_id === 'potencial_beta') entry.parts = numbers(r.detail.partes);
-      return acc;
-    }, {}),
+    projectionDetail: projectionDetailFrom(detail.data ?? []),
     updated: freshness.lastUpdate,
   };
 }

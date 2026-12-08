@@ -382,7 +382,13 @@ const TONE_LABEL: Record<Conclusion['tone'], string> = {
 /** Números de la regla con el formato de su unidad, para completar la frase. */
 export function fillText(c: Conclusion): string {
   const fmt = (v: number) =>
-    c.unit === '%' ? `${N0.format(v)} %` : c.unit === 'prop' ? `${N0.format(v * 100)} %` : N2.format(v);
+    c.unit === '%'
+      ? `${N0.format(v)} %`
+      : c.unit === 'prop'
+        ? `${N0.format(v * 100)} %`
+        : c.unit === 'min'
+          ? N0.format(v)
+          : N2.format(v);
   const reference =
     c.reference === null
       ? ''
@@ -399,21 +405,27 @@ export function fillText(c: Conclusion): string {
     .replaceAll('{n}', N0.format(c.n));
 }
 
-export function basisText(c: Conclusion, team = 'Boca'): string {
-  if (c.kind === 'liga')
-    return `${team} en sus ${N0.format(c.n)} partidos (liga y copas) contra el promedio de los 30 clubes de la liga · quedaría en el percentil ${N0.format(c.percentile ?? 0)}`;
+export function basisText(c: Conclusion, team: string): string {
+  if (c.kind === 'liga') {
+    const clubs = c.pool ? `los ${N0.format(c.pool)} clubes` : 'los clubes';
+    return `${team} en sus ${N0.format(c.n)} partidos (liga y copas) contra el promedio de ${clubs} de la liga · quedaría en el percentil ${N0.format(c.percentile ?? 0)}`;
+  }
   if (c.kind === 'competencia')
     return `Promedio por partido en las copas (${N0.format(c.n)} partidos) dividido por el de la liga`;
   if (c.kind === 'cuota')
     return 'Su parte del total del plantel dividida por su parte de los minutos (1 = lo esperable)';
-  if (c.kind === 'jugador')
-    return `Percentil ${N0.format(c.percentile ?? 0)} entre los jugadores con ${c.scope === 'plantel' ? '45' : '450'} minutos o más, en todas las competiciones`;
+  if (c.kind === 'jugador') {
+    const pool = `jugadores con ${c.scope === 'plantel' ? '45' : '450'} minutos o más, en todas las competiciones`;
+    // Sin percentil: es el único de su grupo con esos minutos y la frase sale de su valor.
+    return c.percentile === null ? `Único entre los ${pool}` : `Percentil ${N0.format(c.percentile)} entre los ${pool}`;
+  }
   return `Sobre ${N0.format(c.n)} ${c.unit === 'pp90' ? 'minutos' : 'casos'} de la temporada`;
 }
 
 function linkFor(c: Conclusion): string | null {
   if (!c.link || c.link === 'situaciones') return null;
-  if (c.kind === 'jugador') return `/estadistica/${c.link}?entidad=jugador&id=${String(c.entityId)}`;
+  if (c.kind === 'jugador')
+    return `/estadistica/${c.link}?entidad=jugador&id=${encodeURIComponent(String(c.entityId))}`;
   return c.link.startsWith('eq_') ? `/estadistica/${c.link}?entidad=equipo` : `/jugadores?estadistica=${c.link}`;
 }
 
@@ -429,11 +441,10 @@ function ConclusionsView({
   const [scope, setScope] = useState<'equipo' | 'jugadores'>('equipo');
   const [player, setPlayer] = useState('');
   const [tone, setTone] = useState<Conclusion['tone'] | ''>('');
-  if (!conclusions.length)
-    return <p className="text-muted">Todavía no hay conclusiones calculadas para esta temporada.</p>;
 
+  // Los ids de jugador son número en Boca y texto en el resto de los clubes: el equipo es el 0.
   const teamItems = conclusions.filter((c) => c.entityId === 0);
-  const players = conclusions.filter((c) => c.entityId > 0);
+  const players = conclusions.filter((c) => c.entityId !== 0);
   const names = [...new Set(players.map((c) => c.playerName ?? ''))].filter(Boolean).sort((a, b) => a.localeCompare(b));
   const pool = (scope === 'equipo' ? teamItems : players).filter(
     (c) => (!tone || c.tone === tone) && (scope === 'equipo' || !player || c.playerName === player),
@@ -448,11 +459,13 @@ function ConclusionsView({
     Delantero: 'Delanteros',
   };
   const byName = (a: Conclusion, b: Conclusion) => (a.playerName ?? '').localeCompare(b.playerName ?? '');
+  // Los grupos se ven siempre, con su texto de vacío: sin datos el diseño es el mismo.
   const groups =
     scope === 'equipo'
-      ? [...new Set([...AREA_ORDER, ...pool.map((c) => c.area)])]
-          .filter((a) => pool.some((c) => c.area === a))
-          .map((a) => ({ name: a, items: pool.filter((c) => c.area === a) }))
+      ? [...new Set([...AREA_ORDER, ...teamItems.map((c) => c.area)])].map((a) => ({
+          name: a,
+          items: pool.filter((c) => c.area === a),
+        }))
       : [...POSITIONS, '']
           .map((pos) => ({
             name: pos ? (PLURAL[pos] ?? pos) : 'Sin posición cargada',
@@ -460,14 +473,18 @@ function ConclusionsView({
               .filter((c) => (pos ? c.playerPosition === pos : !POSITIONS.includes(c.playerPosition ?? '')))
               .sort(byName),
           }))
-          .filter((g) => g.items.length);
+          .filter((g) => g.name !== 'Sin posición cargada' || g.items.length);
+  const none =
+    scope === 'equipo'
+      ? 'Todavía no hay conclusiones del equipo para esta temporada: faltan partidos con estadísticas.'
+      : 'Todavía no hay conclusiones de jugadores para esta temporada: faltan minutos por jugador.';
 
   return (
     <div className="grid gap-6">
       <div className="grid gap-3">
         <p className="max-w-[75ch] text-sm text-muted">
           Cada conclusión sale de los partidos de {team} en todas las competiciones (liga y copas). El equipo se compara
-          con los 30 clubes de la liga, las copas con la liga y cada jugador con el resto del plantel. Se recalculan en
+          con los clubes de su liga, las copas con la liga y cada jugador con el resto del plantel. Se recalculan en
           cada actualización: si los números cambian, cambia la conclusión y su color.
         </p>
         <div className="flex flex-wrap items-center gap-2">
@@ -480,7 +497,7 @@ function ConclusionsView({
                 setScope('equipo');
               }}
             >
-              Equipo <span className="tabular">{team.length}</span>
+              Equipo <span className="tabular">{teamItems.length}</span>
             </button>
             <button
               type="button"
@@ -549,7 +566,7 @@ function ConclusionsView({
                 >
                   <p className="concl__tag">
                     <Icon size={16} weight="fill" aria-hidden="true" />
-                    {TONE_LABEL[c.tone]} · {c.entityId > 0 ? `${c.playerName ?? ''} · ` : ''}
+                    {TONE_LABEL[c.tone]} · {c.entityId !== 0 ? `${c.playerName ?? ''} · ` : ''}
                     {c.title}
                   </p>
                   <p className="concl__text">{fillText(c)}</p>
@@ -571,7 +588,15 @@ function ConclusionsView({
               );
             })}
           </ul>
-          {g.items.length === 0 ? <p className="text-sm text-muted">Sin conclusiones con estos filtros.</p> : null}
+          {g.items.length === 0 ? (
+            <p className="text-sm text-muted">
+              {(scope === 'equipo' ? teamItems : players).length === 0
+                ? none
+                : tone || (scope === 'jugadores' && player)
+                  ? 'Sin conclusiones con estos filtros.'
+                  : 'Sin conclusiones en este grupo para esta temporada.'}
+            </p>
+          ) : null}
         </section>
       ))}
     </div>

@@ -37,6 +37,8 @@ interface Props<T> {
   rowHref?: (row: T) => string | null;
   /** Fila resaltada (por ejemplo, el jugador elegido). */
   current?: (row: T) => boolean;
+  /** Sin filas: por qué (la tabla queda con sus encabezados y este texto, nunca desaparece). */
+  empty?: string;
 }
 
 function compare(a: number | string | null, b: number | string | null): number {
@@ -46,7 +48,7 @@ function compare(a: number | string | null, b: number | string | null): number {
   return typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b), 'es');
 }
 
-export function SortableTable<T>({ caption, columns, rows, rowKey, rowHref, current }: Props<T>) {
+export function SortableTable<T>({ caption, columns, rows, rowKey, rowHref, current, empty }: Props<T>) {
   const router = useRouter();
   const [selected, setSelected] = useState<string | null>(null);
   const [sort, setSort] = useState<SortState | null>(null);
@@ -112,6 +114,13 @@ export function SortableTable<T>({ caption, columns, rows, rowKey, rowHref, curr
             </tr>
           </thead>
           <tbody>
+            {sorted.length === 0 ? (
+              <tr>
+                <td colSpan={columns.length} className="cell-text cell-wrap text-muted">
+                  <span className="font-bold text-fg">Sin datos.</span> {empty ?? 'No hay filas para mostrar.'}
+                </td>
+              </tr>
+            ) : null}
             {sorted.map((row) => {
               const href = rowHref?.(row) ?? null;
               return (

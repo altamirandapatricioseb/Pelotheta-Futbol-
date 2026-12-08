@@ -1,5 +1,8 @@
 import { StatsLab } from '@/components/stats/stats-lab';
-import { compareAnalyses } from '@/lib/models/analyses';
+import { isLeagueId } from '@/lib/compare/league-series';
+import { pairAnalyses, pickSamples, type Sample } from '@/lib/compare/two-sample';
+import type { ErrorCode } from '@/lib/errors';
+import type { Analysis } from '@/lib/models/analyses';
 import { getPlayerDetail } from '@/lib/data/player';
 import type { Metadata } from 'next';
 import { z } from 'zod';
@@ -8,7 +11,7 @@ import { ExcelDownloads } from '@/components/excel-downloads';
 import { CompareView, type BreakdownData } from '@/components/compare/compare-view';
 import { parseRefs, PERIODS, windowCode, type Period } from '@/lib/compare/compare';
 import { getCatalog } from '@/lib/data/catalog';
-import { getBreakdown, getPlayerPositions } from '@/lib/data/compare';
+import { getBreakdown, getLeagueRatings, getPlayerPositions } from '@/lib/data/compare';
 import { getCompetitions, getLeagueReference, getPlayerMaster } from '@/lib/data/players';
 import { ErrorNotice } from '@/components/error-notice';
 import { getSelectedTeam } from '@/lib/selected-team';
@@ -82,28 +85,53 @@ export default async function CompararPage({ searchParams }: PageProps) {
 
   // El desglose necesita la serie partido a partido del jugador y, si hay, del otro jugador.
   let breakdown: BreakdownData | null = null;
+  let breakdownError: ErrorCode | null = null;
   const stat = catalog.ok ? catalog.data.find((s) => s.id === params.stat && s.available) : undefined;
   if (params.vista === 'desglose' && main && stat) {
     const other = refs.find((r) => r.kind === 'jugador')?.playerId;
     const ids = [main.playerId, ...(other !== undefined && other !== main.playerId ? [other] : [])];
     const result = await getBreakdown(team, stat.id, ids);
     if (result.ok) breakdown = { statId: stat.id, playerIds: ids, ...result.data };
+    else breakdownError = result.code;
   }
 
-  // Con otro jugador del plantel: sus calificaciones partido a partido para las pruebas de dos muestras.
+  // Con otro jugador (del plantel o de la liga): las pruebas de dos muestras con las notas partido a
+  // partido o, si alguno no tiene 3, con la estadística del desglose. null = no hay otro jugador elegido.
   const otherId = refs.find((r) => r.kind === 'jugador')?.playerId;
-  const pair =
-    main && otherId !== undefined && otherId !== main.playerId
-      ? await Promise.all([getPlayerDetail(team, main.playerId), getPlayerDetail(team, otherId)])
-      : null;
-  const ratingsOf = (d: Awaited<ReturnType<typeof getPlayerDetail>>) =>
-    d?.ok
-      ? {
-          name: d.data.player.shortName ?? d.data.player.name,
-          ratings: d.data.matches.flatMap((m) => (m.rating === null ? [] : [m.rating])),
-        }
-      : null;
-  const [ra, rb] = pair ? pair.map(ratingsOf) : [null, null];
+  let lab: Analysis[] | null = null;
+  if (main && otherId !== undefined && otherId !== main.playerId) {
+    const ratingsOf = async (id: typeof otherId): Promise<Sample | null> => {
+      if (isLeagueId(id)) {
+        const r = await getLeagueRatings(team, id);
+        return r ? { name: r.name, values: r.ratings } : null;
+      }
+      const d = await getPlayerDetail(team, id);
+      return d?.ok
+        ? {
+            name: d.data.player.shortName ?? d.data.player.name,
+            values: d.data.matches.flatMap((m) => (m.rating === null ? [] : [m.rating])),
+          }
+        : null;
+    };
+    const [ra, rb] = await Promise.all([ratingsOf(main.playerId), ratingsOf(otherId)]);
+    const otherRow = [...(players.ok ? players.data : []), ...(league.ok ? league.data : [])].find(
+      (p) => p.playerId === otherId,
+    );
+    const nameA = main.shortName ?? main.name;
+    const nameB = otherRow?.shortName ?? otherRow?.name ?? 'Otro jugador';
+    const seriesOf = (id: typeof otherId, name: string): Sample => ({
+      name,
+      values: (breakdown?.series[String(id)] ?? []).flatMap((p) => (p.value === null ? [] : [p.value])),
+    });
+    const pick = pickSamples(
+      ra && rb ? [ra, rb] : null,
+      breakdown && stat ? [seriesOf(main.playerId, nameA), seriesOf(otherId, nameB)] : null,
+    );
+    // Sin 3 partidos de cada uno quedan las mismas tarjetas, vacías y con el motivo (las notas que hay).
+    lab = pick
+      ? pairAnalyses(pick.samples[0], pick.samples[1], pick.metric === 'rating' ? null : (stat?.name ?? null))
+      : pairAnalyses(ra ?? { name: nameA, values: [] }, rb ?? { name: nameB, values: [] }, null);
+  }
 
   return (
     <div className="grid gap-6">
@@ -121,7 +149,8 @@ export default async function CompararPage({ searchParams }: PageProps) {
       </div>
       {failed ? (
         <ErrorNotice code={failed.code} />
-      ) : players.ok && catalog.ok && positions.ok && players.data.length ? (
+      ) : players.ok && catalog.ok && positions.ok ? (
+        // Sin partidos en el período, la interfaz queda igual: el selector y el resumen muestran el vacío.
         <CompareView
           teamName={team.name}
           players={players.data}
@@ -142,13 +171,10 @@ export default async function CompararPage({ searchParams }: PageProps) {
             all: params.ver === 'todas',
           }}
           breakdown={breakdown}
+          breakdownError={breakdownError}
         />
-      ) : (
-        <p className="under-construction text-muted">
-          Todavía no hay partidos cargados para este período. Se completan con la próxima actualización.
-        </p>
-      )}
-      {ra && rb ? <StatsLab analyses={compareAnalyses(ra, rb)} /> : null}
+      ) : null}
+      {lab ? <StatsLab analyses={lab} /> : null}
     </div>
   );
 }

@@ -36,6 +36,9 @@ const LEAGUE_KEYS: Record<string, Rule> = {
   eq_rojas: { key: 'red_cards_total', perGames: 'avg' },
 };
 
+/** true si la liga tiene esta estadística: sin valor, su fila muestra n/d en lugar de desaparecer. */
+export const hasLeagueStat = (statId: string) => statId in LEAGUE_KEYS;
+
 function value(row: ClubRow, rule: Rule): number | null {
   const raw = row.stats[rule.key];
   if (raw === undefined) return null;
@@ -77,6 +80,12 @@ const AVERAGED: Record<string, string> = {
   corners: 'corners',
   fouls: 'fouls',
   yellow_cards: 'yellow_cards',
+  // Del crudo privado (`league_team_match_adv`): solo con HF_TOKEN.
+  xg: 'xg_for',
+  xg_against: 'xg_against',
+  passes: 'passes',
+  tackles: 'tackles',
+  interceptions: 'interceptions',
 };
 const TOTALS: Record<string, string> = {
   clean_sheets: 'clean_sheets',
@@ -93,6 +102,12 @@ export function clubRowsFromMatches(matches: readonly { team: string; stats: Rec
   for (const m of matches) {
     const a = acc.get(m.team) ?? { games: 0, sums: {}, counts: {} };
     a.games += 1;
+    // Precisión de pase como suma sobre suma, solo con los partidos que traen los dos datos.
+    const { passes, passes_accurate: accurate } = m.stats;
+    if (passes !== undefined && accurate !== undefined) {
+      a.sums.pass_total = (a.sums.pass_total ?? 0) + passes;
+      a.sums.pass_accurate = (a.sums.pass_accurate ?? 0) + accurate;
+    }
     for (const key of [...Object.keys(AVERAGED), ...Object.keys(TOTALS)]) {
       const v = m.stats[key];
       if (v === undefined) continue;
@@ -110,6 +125,7 @@ export function clubRowsFromMatches(matches: readonly { team: string; stats: Rec
     for (const [key, out] of Object.entries(TOTALS)) {
       if (a.counts[key]) stats[out] = a.sums[key] ?? 0;
     }
+    if (a.sums.pass_total) stats.pass_accuracy_pct = ((a.sums.pass_accurate ?? 0) / a.sums.pass_total) * 100;
     return { team, stats };
   });
 }

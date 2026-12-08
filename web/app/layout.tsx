@@ -8,7 +8,7 @@ import { SiteHeader } from '@/components/header/site-header';
 import { MotionProvider } from '@/components/motion-provider';
 import { getSelectedTeam } from '@/lib/selected-team';
 import { THEME_COOKIE } from '@/lib/theme';
-import { SITE_DESCRIPTION, SYSTEM_NAME } from '@/config/brand';
+import { siteDescription, SYSTEM_NAME } from '@/config/brand';
 
 import './globals.css';
 
@@ -33,9 +33,14 @@ const greek = Noto_Sans({
 // request. Los datos igual se cachean 6 horas (ver lib/supabase/server.ts).
 export const dynamic = 'force-dynamic';
 
-export const metadata: Metadata = {
+// El enlace compartido de una página sin metadata propia describe al club elegido.
+export async function generateMetadata(): Promise<Metadata> {
+  const team = await getSelectedTeam();
+  return { ...metadata, description: siteDescription(team.name) };
+}
+
+const metadata: Metadata = {
   title: SYSTEM_NAME,
-  description: SITE_DESCRIPTION,
   icons: {
     // El PNG es para los navegadores sin favicon SVG.
     icon: [
@@ -64,8 +69,8 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
           </main>
         </MotionProvider>
         <footer className="page pt-0 pb-10 text-sm text-muted">
-          Proyecto de portfolio sin fines comerciales. Datos de partidos: Promiedos (estadísticas de Opta). Las
-          interfaces se publican por etapas.{' '}
+          Proyecto de portfolio sin fines comerciales. Datos de partidos: Promiedos (estadísticas de Opta) y, en las
+          ligas que no cubre, Wikipedia y Comunidad FUTVE. Las interfaces se publican por etapas.{' '}
           <Link href="/privacidad" className="focus-ring underline">
             Privacidad
           </Link>{' '}

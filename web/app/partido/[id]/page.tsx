@@ -6,6 +6,7 @@ import { notFound } from 'next/navigation';
 import { MatchView } from '@/components/match/match-view';
 import { getMatchPage } from '@/lib/data/match';
 import { getPredictions } from '@/lib/data/models';
+import { pickPrediction } from '@/lib/match/match';
 import { ErrorNotice } from '@/components/error-notice';
 import { getSelectedTeam } from '@/lib/selected-team';
 import { ID_RE, toId } from '@/lib/team-cookie';
@@ -39,12 +40,9 @@ export default async function PartidoPage({ params }: PageProps) {
     return <ErrorNotice code={page.code} />;
   }
   // El backtest del predictor guarda la previa de cada partido de liga; la fecha puede diferir en un
-  // día entre fuentes (StrikerAPI fecha en UTC).
-  const day = Date.parse(page.data.match.date);
+  // día entre fuentes (StrikerAPI fecha en UTC), así que también se mira el rival.
   const pre = predictions.ok
-    ? predictions.data.predictions.find(
-        (p) => p.kind === 'backtest' && p.date !== null && Math.abs(Date.parse(p.date) - day) <= 86_400_000,
-      )
+    ? pickPrediction(predictions.data.predictions, page.data.match.date, page.data.match.opponent)
     : undefined;
   return (
     <div className="grid gap-10">

@@ -9,16 +9,72 @@ import { dec2, dec3, num, pct, pValue } from './common';
 const nums = (v: unknown): number[] => (Array.isArray(v) ? v.map((x) => (typeof x === 'number' ? x : 0)) : []);
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
 
+// Las cinco pruebas del panel, en el orden de la base: la que falta queda con su tarjeta vacía y el motivo.
+const EXPECTED: { id: string; title: string; reason: (team: string) => string }[] = [
+  {
+    id: 'gof_goles_contra',
+    title: '¿Los goles en contra siguen una Poisson?',
+    reason: (team) => `Hacen falta al menos 8 partidos de liga de ${team}.`,
+  },
+  {
+    id: 'gof_goles_favor',
+    title: '¿Los goles a favor siguen una Poisson?',
+    reason: (team) => `Hacen falta al menos 8 partidos de liga de ${team}.`,
+  },
+  {
+    id: 'gof_goles_liga',
+    title: 'Goles por equipo y partido en toda la liga contra una Poisson',
+    reason: () => 'Hacen falta al menos 15 partidos de la liga con resultado.',
+  },
+  {
+    id: 'ic_goles_favor',
+    title: 'Intervalo de confianza del 95 % para los goles a favor por partido',
+    reason: (team) => `Hacen falta al menos 8 partidos de liga de ${team}.`,
+  },
+  {
+    id: 'indep_localia_resultado',
+    title: '¿El resultado es independiente de jugar de local?',
+    reason: (team) =>
+      `Hacen falta al menos 8 partidos de liga de ${team}, de local y de visitante, con victorias, empates y derrotas.`,
+  },
+];
+
 /**
- * Panel «Probabilidad»: pruebas de hipótesis e intervalos del equipo. Lo calcula el pipeline (pipeline/match_predictor.py, stat_tests).
+ * Panel «Probabilidad»: pruebas de hipótesis e intervalos del equipo. Boca las lee del pipeline
+ * (pipeline/match_predictor.py, stat_tests); el resto de los clubes las calcula la web con la misma cuenta.
  */
-export function ProbabilityPanel({ tests, updated }: { tests: StatTest[]; updated: string | null }) {
-  if (tests.length === 0) {
-    return <p className="text-muted">Las pruebas aparecen después de la próxima corrida del pipeline.</p>;
-  }
+export function ProbabilityPanel({
+  tests: given,
+  updated,
+  teamName = 'el equipo',
+  source = 'Pipeline Pelotheta',
+}: {
+  tests: StatTest[];
+  updated: string | null;
+  teamName?: string;
+  source?: string;
+}) {
+  const have = new Set(given.map((t) => t.id));
+  const missing = EXPECTED.filter((e) => !have.has(e.id));
+  const tests: (StatTest | (typeof EXPECTED)[number])[] = [...given, ...missing].sort((a, b) =>
+    a.id.localeCompare(b.id),
+  );
   return (
     <div className="chart-grid-layout">
       {tests.map((t, i) => {
+        if (!('detail' in t)) {
+          return (
+            <ChartCard
+              key={t.id}
+              id={`prob-${t.id}`}
+              number={`P${String(i + 1)}`}
+              title={t.title}
+              source={source}
+              updated={updated}
+              empty={t.reason(teamName)}
+            />
+          );
+        }
         const d = t.detail;
         const footer = (
           <div className="grid gap-1 text-sm">
@@ -34,7 +90,7 @@ export function ProbabilityPanel({ tests, updated }: { tests: StatTest[]; update
           id: `prob-${t.id}`,
           number: `P${String(i + 1)}`,
           title: t.title,
-          source: 'Pipeline Pelotheta',
+          source,
           updated,
         };
         if (Array.isArray(d.observed) && Array.isArray(d.labels)) {

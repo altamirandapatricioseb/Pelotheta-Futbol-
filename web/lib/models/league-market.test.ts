@@ -8,6 +8,7 @@ describe('profileStats', () => {
       entradas_ganadas: 15,
     });
     expect(profileStats({ minutes: 0, per90_won_tackle: 1.5 })).toEqual({});
+    expect(profileStats({ minutes: 0, pct_pases: 81.5, calificacion: null })).toEqual({ pct_pases: 81.5 });
   });
 });
 
@@ -77,5 +78,31 @@ describe('mergeLeague', () => {
       },
       { playerId: null, name: 'B', team: 'X', position: 'Arquero', minutes: null, stats: {}, age: 30, value: 5e5 },
     ]);
+  });
+});
+
+describe('mergeLeague con nombres escritos distinto', () => {
+  it('cruza «A. García Basso» con el nombre completo dentro del club, no en otro', () => {
+    const key = (n: string, t: string) => `${n.toLowerCase()}|${t.toLowerCase()}`;
+    const line = (name: string, team: string) => ({
+      playerId: null,
+      name,
+      team,
+      position: null,
+      minutes: 900,
+      stats: {},
+    });
+    const out = mergeLeague(
+      [line('A. García Basso', 'River'), line('M. Viña', 'Racing')],
+      [
+        { name: 'Agustín García Basso', team: 'River', position: 'Defensor', age: 28, value: 3e6 },
+        { name: 'Matías Viña', team: 'River', position: 'Defensor', age: 27, value: 2e6 },
+      ],
+      key,
+    );
+    expect(out[0]).toMatchObject({ name: 'A. García Basso', age: 28, value: 3e6, position: 'Defensor' });
+    // Viña está en otro club en la otra fuente: no se cruza y su valor entra aparte.
+    expect(out[1]).toMatchObject({ name: 'M. Viña', value: null });
+    expect(out).toHaveLength(3);
   });
 });

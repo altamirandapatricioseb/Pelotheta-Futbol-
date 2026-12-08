@@ -14,17 +14,22 @@ import { dec2, eur, Hint, Section, shortLabels, Tiles } from './common';
 import { SortableTable } from './sortable-table';
 
 interface Props {
-  run: ModelRun;
+  run: ModelRun | null;
   target: StyleRow;
   targetValue: number | null;
   targetAge: number | null;
   targetMinutes: number | null;
   options: AlternativeRow[];
-  chosen: AlternativeRow;
+  /** Sin alternativa: la misma pantalla con cada tarjeta vacía y `empty` como motivo. */
+  chosen: AlternativeRow | null;
   styles: StyleRow[];
+  empty?: string;
 }
 
-const SOURCE = 'Pipeline Pelotheta (estadísticas del sistema cada 90 minutos; valores: transfermarkt-datasets)';
+const DEFAULT_SOURCE = 'Pipeline Pelotheta (estadísticas del sistema cada 90 minutos; valores: transfermarkt-datasets)';
+/** Fuente de las estadísticas del run (los demás clubes dicen de dónde salen); si no, la del pipeline. */
+export const sourceOf = (run: ModelRun | null) =>
+  typeof run?.params.source_text === 'string' ? run.params.source_text : DEFAULT_SOURCE;
 export const SECTION_LABEL: Record<AlternativeSection, string> = {
   externo: 'Un jugador de otro club',
   dupla: 'Una dupla de otro club',
@@ -54,14 +59,19 @@ export function AlternativeDetail({
   options,
   chosen,
   styles,
+  empty,
 }: Props) {
-  const features = (Array.isArray(run.params.features) ? run.params.features : []) as { id: string; label: string }[];
-  const pair = chosen.members.length > 1;
-  const name = optionName(chosen);
+  const SOURCE = sourceOf(run);
+  const reason = chosen ? undefined : (empty ?? 'Sin alternativas para este jugador.');
+  const updated = run?.trainedAt ?? null;
+  const features = (Array.isArray(run?.params.features) ? run.params.features : []) as { id: string; label: string }[];
+  const members = chosen?.members ?? [];
+  const pair = members.length > 1;
+  const name = chosen ? optionName(chosen) : 'sin alternativa';
   // Para una dupla, su perfil es el promedio de los dos (así la compara el modelo).
   const option = {
-    features: Object.fromEntries(features.map((f) => [f.id, mean(chosen.members.map((m) => m.features[f.id]))])),
-    z: Object.fromEntries(features.map((f) => [f.id, mean(chosen.members.map((m) => m.z[f.id])) ?? 0])),
+    features: Object.fromEntries(features.map((f) => [f.id, mean(members.map((m) => m.features[f.id]))])),
+    z: Object.fromEntries(features.map((f) => [f.id, mean(members.map((m) => m.z[f.id])) ?? 0])),
   };
   const targetZ = (id: string) => {
     // z del que se va: con media y desvío del plantel, igual que el modelo.
@@ -92,42 +102,38 @@ export function AlternativeDetail({
   const byShare = [...rows].sort((a, b) => b.dz ** 2 - a.dz ** 2);
   const priced = options.filter((o) => o.total !== null);
   const slotOf = (s: AlternativeSection): Slot => (s === 'externo' ? 1 : s === 'dupla' ? 2 : 4);
-  const memberAges = chosen.members.map((m) => m.age).filter((a): a is number => a !== null);
+  const savings = chosen?.savings ?? null;
+  const memberAges = members.map((m) => m.age).filter((a): a is number => a !== null);
 
   return (
     <div className="grid gap-10">
       <Section
         id="resumen"
-        title={`Sale ${target.name}, entra ${name}`}
-        intro={`${SECTION_LABEL[chosen.section]} · opción ${String(chosen.rank)}. El parecido mide qué tan cerca están sus ${String(features.length)} estadísticas cada 90 minutos, llevadas a la misma escala; 100 % sería el mismo jugador.`}
+        title={chosen ? `Sale ${target.name}, entra ${name}` : `${target.name}: sin alternativas`}
+        intro={`${chosen ? `${SECTION_LABEL[chosen.section]} · opción ${String(chosen.rank)}.` : (reason ?? '')} El parecido mide qué tan cerca están sus ${String(features.length)} estadísticas cada 90 minutos, llevadas a la misma escala; 100 % sería el mismo jugador.`}
       >
         <Tiles
           items={[
             {
               label: 'Parecido',
-              value: `${dec2(chosen.similarity)} %`,
+              value: chosen ? `${dec2(chosen.similarity)} %` : 'n/d',
               help: `Cercanía entre los dos perfiles en las ${String(features.length)} estadísticas, de 0 a 100 %. Arriba de 80 % juegan muy parecido.`,
             },
             {
               label: 'Perfil',
-              value: chosen.members.map((m) => m.profile).join(' / '),
+              value: members.length ? members.map((m) => m.profile).join(' / ') : 'n/d',
               hint: `${target.name}: ${target.label}`,
               help: 'Grupo de K-means: jugadores que se parecen entre sí; el nombre sale de sus dos rasgos más fuertes.',
             },
             {
               label: 'Valor',
-              value: eur(chosen.total),
+              value: eur(chosen?.total ?? null),
               hint: `${target.name}: ${eur(targetValue)}`,
               help: 'Valor de mercado (transfermarkt-datasets). En una dupla, la suma de los dos.',
             },
             {
-              label: chosen.savings !== null && chosen.savings >= 0 ? 'Ahorro' : 'Diferencia',
-              value:
-                chosen.savings === null
-                  ? 'n/d'
-                  : chosen.savings >= 0
-                    ? eur(chosen.savings)
-                    : `${eur(-chosen.savings)} más`,
+              label: savings !== null && savings >= 0 ? 'Ahorro' : 'Diferencia',
+              value: savings === null ? 'n/d' : savings >= 0 ? eur(savings) : `${eur(-savings)} más`,
               help: 'Valor del que se va menos el de la alternativa: lo que se ahorraría el club con el reemplazo.',
             },
             {
@@ -137,17 +143,17 @@ export function AlternativeDetail({
             },
             {
               label: 'Posición',
-              value: chosen.members.map((m) => m.position ?? 'n/d').join(' / '),
+              value: members.length ? members.map((m) => m.position ?? 'n/d').join(' / ') : 'n/d',
               hint: `${target.name}: ${target.position ?? 'n/d'}`,
             },
             {
               label: 'Club',
-              value: [...new Set(chosen.members.map((m) => m.team))].join(' / '),
+              value: members.length ? [...new Set(members.map((m) => m.team))].join(' / ') : 'n/d',
               help: 'Dónde juega hoy la alternativa.',
             },
             {
               label: 'Minutos',
-              value: chosen.members.map((m) => String(m.minutes ?? 'n/d')).join(' y '),
+              value: members.length ? members.map((m) => String(m.minutes ?? 'n/d')).join(' y ') : 'n/d',
               hint: `${target.name}: ${String(targetMinutes ?? 'n/d')}`,
               help: 'Minutos jugados en la temporada: con pocos minutos las estadísticas cada 90 son menos confiables.',
             },
@@ -182,7 +188,8 @@ export function AlternativeDetail({
             number="D1"
             title={`Perfil: ${target.name} contra ${name}`}
             source={SOURCE}
-            updated={run.trainedAt}
+            updated={updated}
+            empty={reason}
             coverage="Percentil dentro del plantel en cada estadística (0 a 100)"
             table={{
               head: ['Estadística', target.name, name],
@@ -204,7 +211,8 @@ export function AlternativeDetail({
             number="D2"
             title="Qué se gana y qué se pierde con el cambio"
             source={SOURCE}
-            updated={run.trainedAt}
+            updated={updated}
+            empty={reason}
             coverage="Positivo: la alternativa hace más que el que se va. En desvíos del plantel: 1 = un jugador típicamente más alto"
             table={{
               head: ['Estadística', 'Diferencia (desvíos)', `${target.name} cada 90`, `${name} cada 90`],
@@ -224,7 +232,8 @@ export function AlternativeDetail({
             number="D3"
             title="Dónde está la diferencia"
             source={SOURCE}
-            updated={run.trainedAt}
+            updated={updated}
+            empty={reason}
             coverage="Qué parte de la distancia total entre los dos aporta cada estadística"
             table={{
               head: ['Estadística', '% de la diferencia'],
@@ -251,9 +260,9 @@ export function AlternativeDetail({
             number="D4"
             title={`Moneyball: precio contra parecido de las opciones para ${target.name}`}
             source={SOURCE}
-            updated={run.trainedAt}
+            updated={updated}
             coverage="Lo ideal está arriba a la izquierda: muy parecido y barato"
-            empty={priced.length === 0 ? 'Todavía no hay opciones con valor de mercado.' : undefined}
+            empty={reason ?? (priced.length === 0 ? 'Todavía no hay opciones con valor de mercado.' : undefined)}
             table={{
               head: ['Opción', 'Tipo', 'Valor', 'Parecido %'],
               rows: options.map((o) => [optionName(o), SECTION_LABEL[o.section], o.total, o.similarity]),
@@ -291,6 +300,7 @@ export function AlternativeDetail({
         <SortableTable
           caption={`Estadísticas cada 90 de ${target.name} y de ${name}`}
           rows={rows}
+          empty={reason}
           rowKey={(r) => r.id}
           columns={[
             { id: 'stat', label: 'Estadística', value: (r) => r.label },
@@ -304,7 +314,7 @@ export function AlternativeDetail({
             },
             {
               id: 'alt',
-              label: pair ? 'Dupla (promedio)' : (chosen.members[0]?.name ?? 'Alternativa'),
+              label: pair ? 'Dupla (promedio)' : (members[0]?.name ?? 'Alternativa'),
               numeric: true,
               help: pair
                 ? 'El promedio de los dos: así los compara el modelo.'

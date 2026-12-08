@@ -167,7 +167,20 @@ export type Analysis = Base &
         yTitle: string;
         curves: { key: string; label: string; color: string; points: { x: number; y: number }[] }[];
       }
+    // Sin datos suficientes: la tarjeta queda con su título y el motivo en `reading` (nunca se oculta).
+    | { kind: 'empty' }
   );
+
+/** Tarjeta vacía con el mismo id y título que tendría con datos. */
+export const emptyAnalysis = (id: string, title: string, reason: string, intro = ''): Analysis => ({
+  id,
+  kind: 'empty',
+  title,
+  intro,
+  reading: reason,
+});
+const few = (n: number, min: number, what = 'datos') =>
+  `Hacen falta al menos ${String(min)} ${what} para este análisis (hay ${String(n)}).`;
 
 const f2 = (v: number) => v.toFixed(2).replace('.', ',');
 const pc = (v: number) => `${(100 * v).toFixed(1).replace('.', ',')} %`;
@@ -189,8 +202,8 @@ function propCi(label: string, x: number, n: number) {
 }
 
 /** Histograma de conteos (0, 1, 2…) contra una Poisson con la media observada y su bondad de ajuste. */
-function poissonDist(id: string, title: string, what: string, xs: number[]): Analysis | null {
-  if (xs.length < 8) return null;
+function poissonDist(id: string, title: string, what: string, xs: number[]): Analysis {
+  if (xs.length < 8) return emptyAnalysis(id, title, few(xs.length, 8, 'partidos'));
   const lambda = mean(xs);
   const top = Math.max(4, ...xs);
   const counts = Array.from({ length: top + 1 }, (_, k) => xs.filter((v) => v === k).length);
@@ -220,8 +233,8 @@ function poissonDist(id: string, title: string, what: string, xs: number[]): Ana
 }
 
 /** Histograma de una variable continua contra la normal con la misma media y desvío. */
-function normalDist(id: string, title: string, what: string, xs: number[], bins = 8): Analysis | null {
-  if (xs.length < 15) return null;
+function normalDist(id: string, title: string, what: string, xs: number[], bins = 8): Analysis {
+  if (xs.length < 15) return emptyAnalysis(id, title, few(xs.length, 15));
   const s = describe(xs);
   const lo = s.min;
   const w = (s.max - s.min) / bins || 1;
@@ -250,8 +263,9 @@ function normalDist(id: string, title: string, what: string, xs: number[], bins 
   };
 }
 
-function qq(id: string, what: string, xs: number[]): Analysis | null {
-  if (xs.length < 10) return null;
+function qq(id: string, what: string, xs: number[], none?: string): Analysis {
+  const title = `¿${what.charAt(0).toUpperCase() + what.slice(1)} es normal? (gráfico Q-Q)`;
+  if (xs.length < 10) return emptyAnalysis(id, title, xs.length === 0 && none ? none : few(xs.length, 10));
   const pts = qqPoints(xs);
   const r = pearson(
     pts.map((p) => p.x),
@@ -260,7 +274,7 @@ function qq(id: string, what: string, xs: number[]): Analysis | null {
   return {
     id,
     kind: 'scatter',
-    title: `¿${what.charAt(0).toUpperCase() + what.slice(1)} es normal? (gráfico Q-Q)`,
+    title,
     intro:
       'Cada punto es un dato estandarizado contra el cuantil que tendría en una normal. Si los puntos siguen la diagonal, la normal es un buen modelo; si se curvan en las puntas, hay colas más pesadas o asimetría.',
     xTitle: 'Cuantil teórico de la normal (z)',
@@ -281,8 +295,9 @@ function regressionScatter(
   xTitle: string,
   yTitle: string,
   pts: { key: string; x: number; y: number; label?: string }[],
-): Analysis | null {
-  if (pts.length < 8) return null;
+  none?: string,
+): Analysis {
+  if (pts.length < 8) return emptyAnalysis(id, title, pts.length === 0 && none ? none : few(pts.length, 8), intro);
   const x = pts.map((p) => p.x);
   const y = pts.map((p) => p.y);
   const { a, b } = simpleFit(x, y);
@@ -306,14 +321,11 @@ function regressionScatter(
   };
 }
 
-function correlation(
-  id: string,
-  title: string,
-  intro: string,
-  cols: { label: string; values: number[] }[],
-): Analysis | null {
+function correlation(id: string, title: string, intro: string, cols: { label: string; values: number[] }[]): Analysis {
   const n = cols[0]?.values.length ?? 0;
-  if (n < 8 || cols.length < 3) return null;
+  if (n < 8) return emptyAnalysis(id, title, few(n, 8, 'jugadores'), intro);
+  if (cols.length < 3)
+    return emptyAnalysis(id, title, 'Hacen falta al menos 3 estadísticas con dato para todos.', intro);
   const tests = cols.map((a) => cols.map((b) => pearson(a.values, b.values)));
   return {
     id,
@@ -343,20 +355,14 @@ function binomialNext(id: string, wins: number, n: number, games = 5): Analysis 
 }
 
 /** Teorema central del límite: medias de muestras de tamaño m (remuestreo con semilla) contra la normal. */
-function centralLimit(id: string, what: string, xs: number[], m = 10, reps = 400): Analysis | null {
-  if (xs.length < 10) return null;
+function centralLimit(id: string, what: string, xs: number[], m = 10, reps = 400): Analysis {
+  const title = `Teorema central del límite: el promedio de ${String(m)} partidos`;
+  if (xs.length < 10) return emptyAnalysis(id, title, few(xs.length, 10, 'partidos'));
   const rnd = seeded(xs.length * 31 + 7);
   const means = Array.from({ length: reps }, () =>
     mean(Array.from({ length: m }, () => xs[Math.floor(rnd() * xs.length)] as number)),
   );
-  const d = normalDist(
-    id,
-    `Teorema central del límite: el promedio de ${String(m)} partidos`,
-    `promedios de ${what}`,
-    means,
-    10,
-  );
-  if (!d) return null;
+  const d = normalDist(id, title, `promedios de ${what}`, means, 10);
   const s = describe(xs);
   return {
     ...d,
@@ -375,9 +381,9 @@ export interface TeamMatchLike {
   stats: Record<string, number>;
 }
 
-/** Equipo: goles, resultados, localía, competiciones y xG. */
-export function teamAnalyses(matches: TeamMatchLike[]): Analysis[] {
-  if (matches.length < 8) return [];
+/** Equipo: goles, resultados, localía, competiciones y xG. Con pocos partidos, las mismas tarjetas vacías. */
+export function teamAnalyses(matches: TeamMatchLike[], team = 'el equipo'): Analysis[] {
+  const short = matches.length < 8 ? few(matches.length, 8, 'partidos') : null;
   const gf = matches.map((m) => m.goalsFor);
   const ga = matches.map((m) => m.goalsAgainst);
   const wins = matches.filter((m) => m.goalsFor > m.goalsAgainst).length;
@@ -385,41 +391,52 @@ export function teamAnalyses(matches: TeamMatchLike[]): Analysis[] {
   const home = matches.filter((m) => m.home);
   const away = matches.filter((m) => !m.home);
   const lambda = mean(gf);
-  const out: (Analysis | null)[] = [
+  const out: Analysis[] = [
     poissonDist('goles-favor', 'Goles a favor por partido (Poisson)', 'goles a favor', gf),
     poissonDist('goles-contra', 'Goles en contra por partido (Poisson)', 'goles en contra', ga),
-    {
-      id: 'proximo-goles',
-      kind: 'pmf',
-      title: '¿Cuántos goles hace en el próximo partido? (Poisson)',
-      intro: `Con λ = ${f2(lambda)} goles por partido, la probabilidad de cada cantidad de goles en un partido.`,
-      xTitle: 'Goles',
-      bars: Array.from({ length: 7 }, (_, k) => ({ label: String(k), p: poissonPmf(k, lambda) })),
-      reading: `P(no convierte) = ${pc(poissonPmf(0, lambda))} · P(2 o más) = ${pc(1 - poissonPmf(0, lambda) - poissonPmf(1, lambda))}.`,
-    },
-    binomialNext('binomial', wins, matches.length),
-    {
-      id: 'intervalos',
-      kind: 'ci',
-      title: 'Estimación por intervalos (95 %)',
-      intro: `Los ${String(matches.length)} partidos son una muestra del rendimiento del equipo. Media con intervalo t de Student y proporciones con intervalo de Wilson.`,
-      format: 'num',
-      rows: [meanCi('Goles a favor por partido', gf), meanCi('Goles en contra por partido', ga)],
-    },
-    {
-      id: 'intervalos-resultado',
-      kind: 'ci',
-      title: 'Proporción de cada resultado (95 %)',
-      intro: 'Proporción de victorias, empates y derrotas con su intervalo de confianza de Wilson.',
-      format: 'pct',
-      rows: [
-        propCi('Victorias', wins, matches.length),
-        propCi('Empates', draws, matches.length),
-        propCi('Derrotas', matches.length - wins - draws, matches.length),
-      ],
-    },
   ];
-  if (home.length >= 3 && away.length >= 3) {
+  if (short) {
+    out.push(
+      emptyAnalysis('proximo-goles', '¿Cuántos goles hace en el próximo partido? (Poisson)', short),
+      emptyAnalysis('binomial', '¿Cuántos de los próximos 5 partidos gana? (binomial)', short),
+      emptyAnalysis('intervalos', 'Estimación por intervalos (95 %)', short),
+      emptyAnalysis('intervalos-resultado', 'Proporción de cada resultado (95 %)', short),
+    );
+  } else {
+    out.push(
+      {
+        id: 'proximo-goles',
+        kind: 'pmf',
+        title: '¿Cuántos goles hace en el próximo partido? (Poisson)',
+        intro: `Con λ = ${f2(lambda)} goles por partido, la probabilidad de cada cantidad de goles en un partido.`,
+        xTitle: 'Goles',
+        bars: Array.from({ length: 7 }, (_, k) => ({ label: String(k), p: poissonPmf(k, lambda) })),
+        reading: `P(no convierte) = ${pc(poissonPmf(0, lambda))} · P(2 o más) = ${pc(1 - poissonPmf(0, lambda) - poissonPmf(1, lambda))}.`,
+      },
+      binomialNext('binomial', wins, matches.length),
+      {
+        id: 'intervalos',
+        kind: 'ci',
+        title: 'Estimación por intervalos (95 %)',
+        intro: `Los ${String(matches.length)} partidos son una muestra del rendimiento del equipo. Media con intervalo t de Student y proporciones con intervalo de Wilson.`,
+        format: 'num',
+        rows: [meanCi('Goles a favor por partido', gf), meanCi('Goles en contra por partido', ga)],
+      },
+      {
+        id: 'intervalos-resultado',
+        kind: 'ci',
+        title: 'Proporción de cada resultado (95 %)',
+        intro: 'Proporción de victorias, empates y derrotas con su intervalo de confianza de Wilson.',
+        format: 'pct',
+        rows: [
+          propCi('Victorias', wins, matches.length),
+          propCi('Empates', draws, matches.length),
+          propCi('Derrotas', matches.length - wins - draws, matches.length),
+        ],
+      },
+    );
+  }
+  if (!short && home.length >= 3 && away.length >= 3) {
     const hw = home.filter((m) => m.goalsFor > m.goalsAgainst).length;
     const aw = away.filter((m) => m.goalsFor > m.goalsAgainst).length;
     const t = welch(
@@ -514,11 +531,26 @@ export function teamAnalyses(matches: TeamMatchLike[]): Analysis[] {
       df: c.df as number,
       reading: `χ² = ${f2(c.statistic)} con ${String(c.df)} gl. ${decide(c.p, 'el resultado depende de la localía.', 'no hay evidencia de que dependa.')} Con pocos partidos, varias celdas esperan menos de 5: tomarlo con cuidado.`,
     });
+  } else {
+    const why = short ?? 'Hacen falta al menos 3 partidos de local y 3 de visitante.';
+    out.push(
+      emptyAnalysis('localia-cajas', 'Goles a favor de local y de visitante', why),
+      emptyAnalysis('localia-pruebas', '¿Jugar de local cambia algo? (pruebas de hipótesis)', why),
+      emptyAnalysis('localia-contingencia', '¿El resultado depende de la localía? (tabla de contingencia)', why),
+    );
   }
   const comps = [...new Set(matches.map((m) => m.competitionName))]
     .map((name) => ({ name, xs: matches.filter((m) => m.competitionName === name).map((m) => m.goalsFor) }))
     .filter((g) => g.xs.length >= 3);
-  if (comps.length >= 2) {
+  if (short || comps.length < 2) {
+    out.push(
+      emptyAnalysis(
+        'anova-competicion',
+        '¿Hace más goles en alguna competición? (ANOVA)',
+        short ?? 'Hacen falta al menos 3 partidos en dos competiciones distintas.',
+      ),
+    );
+  } else {
     const a = anova(comps.map((g) => g.xs));
     out.push({
       id: 'anova-competicion',
@@ -540,11 +572,17 @@ export function teamAnalyses(matches: TeamMatchLike[]): Analysis[] {
       'xG',
       'Goles',
       withXg.map((m, i) => ({ key: String(i), x: m.stats.xg as number, y: m.goalsFor })),
+      `Sin xG por partido para ${team} en las fuentes.`,
     ),
-    qq('qq-xg', 'el xG por partido', numbers(withXg.map((m) => m.stats.xg))),
+    qq(
+      'qq-xg',
+      'el xG por partido',
+      numbers(withXg.map((m) => m.stats.xg)),
+      `Sin xG por partido para ${team} en las fuentes.`,
+    ),
     centralLimit('tcl', 'goles a favor', gf),
   );
-  return out.filter((a): a is Analysis => a !== null);
+  return out;
 }
 
 export interface SituationRowLike {
@@ -622,17 +660,34 @@ const KEY_STATS: { key: string; label: string; rate: boolean }[] = [
   { key: 'pct_pases', label: '% pases', rate: false },
   { key: 'calificacion', label: 'Calificación', rate: false },
 ];
+// Respaldo con lo que publica cualquier planilla, para los planteles sin estadísticas avanzadas.
+const BASIC_STATS: { key: string; label: string; rate: boolean }[] = [
+  { key: 'goles', label: 'Goles', rate: true },
+  { key: 'asistencias', label: 'Asistencias', rate: true },
+  { key: 'amarillas', label: 'Amarillas', rate: true },
+  { key: 'minutos_por_partido', label: 'Minutos por partido', rate: false },
+  { key: 'titularidades', label: 'Titularidades', rate: false },
+];
 
 /** Jugadores: calificación por puesto, normalidad, correlaciones y regresión múltiple. */
 export function squadAnalyses(players: PlayerLike[]): Analysis[] {
-  const regular = players.filter((p) => p.minutes >= 450 && typeof p.stats.calificacion === 'number');
-  if (regular.length < 10) return [];
+  const everyone = players.filter((p) => p.minutes >= 450);
+  const regular = everyone.filter((p) => typeof p.stats.calificacion === 'number');
   const ratings = regular.map((p) => p.stats.calificacion as number);
+  const noRating = regular.length < 10 ? few(regular.length, 10, 'jugadores con calificación y 450 minutos') : null;
   const groups = ['Arquero', 'Defensor', 'Mediocampista', 'Delantero']
     .map((g) => ({ label: g, xs: regular.filter((p) => p.position === g).map((p) => p.stats.calificacion as number) }))
     .filter((g) => g.xs.length >= 2);
-  const out: (Analysis | null)[] = [];
-  if (groups.length >= 2) {
+  const out: Analysis[] = [];
+  if (noRating || groups.length < 2) {
+    out.push(
+      emptyAnalysis(
+        'calificacion-puesto',
+        '¿La calificación depende del puesto? (ANOVA)',
+        noRating ?? 'Hacen falta al menos 2 jugadores con calificación en dos puestos.',
+      ),
+    );
+  } else {
     const a = anova(groups.map((g) => g.xs));
     out.push({
       id: 'calificacion-puesto',
@@ -647,12 +702,18 @@ export function squadAnalyses(players: PlayerLike[]): Analysis[] {
   }
   out.push(
     normalDist('calificacion-normal', 'Distribución de la calificación (normal)', 'calificación', ratings, 6),
-    qq('calificacion-qq', 'la calificación', ratings),
+    qq('calificacion-qq', 'la calificación', ratings, 'Sin calificación por jugador en las fuentes de este plantel.'),
   );
-  const cols = KEY_STATS.map((s) => ({
-    label: s.label,
-    values: regular.map((p) => (s.rate ? per90(p, s.key) : (p.stats[s.key] ?? null))),
-  })).filter((c) => c.values.every((v) => v !== null)) as { label: string; values: number[] }[];
+  // Con calificación, las de siempre; sin ella (planilla sola), las que publica cualquier planilla.
+  const columns = (pool: PlayerLike[], stats: typeof KEY_STATS) =>
+    stats
+      .map((s) => ({
+        label: s.label,
+        values: pool.map((p) => (s.rate ? per90(p, s.key) : (p.stats[s.key] ?? null))),
+      }))
+      .filter((c) => c.values.every((v) => v !== null)) as { label: string; values: number[] }[];
+  const full = columns(regular, KEY_STATS);
+  const cols = regular.length >= 8 && full.length >= 3 ? full : columns(everyone, BASIC_STATS);
   out.push(
     correlation(
       'correlaciones',
@@ -674,6 +735,7 @@ export function squadAnalyses(players: PlayerLike[]): Analysis[] {
           y: p.stats.goles_sin_penal as number,
           label: (p.stats.goles_sin_penal as number) >= 3 ? p.name : undefined,
         })),
+      'Sin npxG por jugador en las fuentes de este plantel.',
     ),
   );
   const predictors = ['npxg', 'xa', 'entradas_ganadas', 'pct_pases'];
@@ -689,7 +751,7 @@ export function squadAnalyses(players: PlayerLike[]): Analysis[] {
       usable.map((p) => p.stats.calificacion as number),
       ['npxG cada 90', 'xA cada 90', 'Entradas cada 90', '% pases'],
     );
-    if (reg)
+    if (reg) {
       out.push({
         id: 'regresion-calificacion',
         kind: 'regression',
@@ -699,8 +761,17 @@ export function squadAnalyses(players: PlayerLike[]): Analysis[] {
         result: reg,
         reading: `R² = ${f2(reg.r2)}: estas cuatro estadísticas explican el ${pc(reg.r2)} de las diferencias de calificación. ${decide(reg.pF, 'el modelo en conjunto es significativo.', 'el modelo en conjunto no es significativo.')}`,
       });
+    }
   }
-  return out.filter((a): a is Analysis => a !== null);
+  if (!out.some((a) => a.id === 'regresion-calificacion'))
+    out.push(
+      emptyAnalysis(
+        'regresion-calificacion',
+        '¿Qué explica la calificación? (regresión lineal múltiple)',
+        `Hacen falta al menos ${String(predictors.length + 5)} jugadores con calificación, npxG, xA, entradas y % de pases (hay ${String(usable.length)}).`,
+      ),
+    );
+  return out;
 }
 
 export interface PlayerMatchLike {
@@ -709,113 +780,150 @@ export interface PlayerMatchLike {
   minutes: number | null;
   rating: number | null;
   goals: number | null;
+  /** Asistencias del partido, si la fuente las trae: sin calificación, se analizan goles + asistencias. */
+  assists?: number | null;
 }
 
-/** Un jugador: su calificación partido a partido, goles y diferencias de local o titular. */
+/**
+ * Un jugador: su calificación partido a partido, goles y diferencias de local o titular. Sin 8 partidos con
+ * calificación (planillas sin nota), las mismas pruebas sobre goles + asistencias por partido.
+ */
 export function playerAnalyses(matches: PlayerMatchLike[]): Analysis[] {
   const rated = matches.filter((m) => m.rating !== null);
-  if (rated.length < 8) return [];
-  const r = rated.map((m) => m.rating as number);
-  const good = r.filter((v) => v >= 7).length;
-  const out: (Analysis | null)[] = [
-    normalDist('jugador-normal', 'Su calificación partido a partido (normal)', 'calificación', r, 6),
-    {
-      id: 'jugador-ic',
-      kind: 'ci',
-      title: 'Estimación por intervalos (95 %)',
-      intro:
-        'Calificación media con intervalo t de Student; proporción de partidos con 7 o más con intervalo de Wilson.',
-      format: 'num',
-      rows: [meanCi('Calificación media', r)],
-    },
-    {
-      id: 'jugador-ic-prop',
-      kind: 'ci',
-      title: 'Partidos con calificación de 7 o más (95 %)',
-      intro: 'Proporción de partidos buenos, con su intervalo de confianza.',
-      format: 'pct',
-      rows: [propCi('Calificación 7 o más', good, r.length)],
-    },
-  ];
-  const home = rated.filter((m) => m.home).map((m) => m.rating as number);
-  const away = rated.filter((m) => !m.home).map((m) => m.rating as number);
-  const st = rated.filter((m) => m.started === true).map((m) => m.rating as number);
-  const sub = rated.filter((m) => m.started === false).map((m) => m.rating as number);
-  const rows: Extract<Analysis, { kind: 'tests' }>['rows'] = [];
-  if (home.length >= 3 && away.length >= 3) {
-    const t = welch(home, away);
-    rows.push({
-      question: 'Calificación de local contra visitante',
-      test: 't de Welch',
-      a: f2(mean(home)),
-      b: f2(mean(away)),
-      letter: 't',
-      statistic: t.statistic,
-      df: f2(t.df as number),
-      p: t.p,
-    });
-    const f = fVariances(home, away);
-    rows.push({
-      question: 'Regularidad de local contra visitante',
-      test: 'F de varianzas',
-      a: '',
-      b: '',
-      letter: 'F',
-      statistic: f.statistic,
-      df: (f.df as number[]).join('; '),
-      p: f.p,
-    });
-  }
-  if (st.length >= 3 && sub.length >= 3) {
-    const t = welch(st, sub);
-    rows.push({
-      question: 'Calificación de titular contra suplente',
-      test: 't de Welch',
-      a: f2(mean(st)),
-      b: f2(mean(sub)),
-      letter: 't',
-      statistic: t.statistic,
-      df: f2(t.df as number),
-      p: t.p,
-    });
-  }
-  if (rows.length)
+  const byRating = rated.length >= 8;
+  const played = matches.filter((m) => (m.minutes ?? 0) > 0 && m.goals !== null);
+  const withAssists = played.some((m) => typeof m.assists === 'number');
+  const games: { m: PlayerMatchLike; v: number }[] = byRating
+    ? rated.map((m) => ({ m, v: m.rating as number }))
+    : played.map((m) => ({ m, v: (m.goals as number) + (m.assists ?? 0) }));
+  // Cómo se llama lo que se mide y qué cuenta como «buen partido».
+  const what = byRating ? 'calificación' : withAssists ? 'goles + asistencias' : 'goles';
+  const What = what.charAt(0).toUpperCase() + what.slice(1);
+  const good = byRating ? 7 : 1;
+  const goodLabel = byRating ? 'Calificación 7 o más' : withAssists ? 'Con gol o asistencia' : 'Con gol';
+  const r = games.map((g) => g.v);
+  const out: Analysis[] = [];
+  if (r.length < 8) {
+    const why = few(r.length, 8, 'partidos con calificación o con minutos');
     out.push(
+      emptyAnalysis('jugador-normal', 'Su calificación partido a partido (normal)', why),
+      emptyAnalysis('jugador-ic', 'Estimación por intervalos (95 %)', why),
+      emptyAnalysis('jugador-ic-prop', 'Partidos con calificación de 7 o más (95 %)', why),
+      emptyAnalysis('jugador-pruebas', '¿Rinde distinto según el partido? (pruebas de hipótesis)', why),
+      emptyAnalysis('jugador-minutos', 'Calificación contra minutos jugados (regresión simple)', why),
+    );
+  } else {
+    const hits = r.filter((v) => v >= good).length;
+    out.push(
+      byRating
+        ? normalDist('jugador-normal', 'Su calificación partido a partido (normal)', 'calificación', r, 6)
+        : poissonDist('jugador-normal', `Sus ${what} por partido (Poisson)`, what, r),
       {
-        id: 'jugador-cajas',
-        kind: 'box',
-        title: 'Calificación según el partido',
-        intro: 'Diagramas de caja de su calificación en cada grupo de partidos.',
+        id: 'jugador-ic',
+        kind: 'ci',
+        title: 'Estimación por intervalos (95 %)',
+        intro: byRating
+          ? 'Calificación media con intervalo t de Student; proporción de partidos con 7 o más con intervalo de Wilson.'
+          : `${What} por partido con intervalo t de Student; proporción de partidos ${goodLabel.toLowerCase()} con intervalo de Wilson.`,
         format: 'num',
-        rows: [
-          ...(home.length >= 3 ? [{ label: 'Local', summary: describe(home) }] : []),
-          ...(away.length >= 3 ? [{ label: 'Visitante', summary: describe(away) }] : []),
-          ...(st.length >= 3 ? [{ label: 'Titular', summary: describe(st) }] : []),
-          ...(sub.length >= 3 ? [{ label: 'Suplente', summary: describe(sub) }] : []),
-        ],
+        rows: [meanCi(byRating ? 'Calificación media' : `${What} por partido`, r)],
       },
       {
-        id: 'jugador-pruebas',
-        kind: 'tests',
-        title: '¿Rinde distinto según el partido? (pruebas de hipótesis)',
-        intro: 'H₀ en cada fila: no hay diferencia entre los dos grupos de partidos.',
-        labels: ['Grupo 1', 'Grupo 2'],
-        rows,
+        id: 'jugador-ic-prop',
+        kind: 'ci',
+        title: byRating ? 'Partidos con calificación de 7 o más (95 %)' : `Partidos ${goodLabel.toLowerCase()} (95 %)`,
+        intro: 'Proporción de partidos buenos, con su intervalo de confianza.',
+        format: 'pct',
+        rows: [propCi(goodLabel, hits, r.length)],
       },
     );
-  out.push(
-    regressionScatter(
-      'jugador-minutos',
-      'Calificación contra minutos jugados (regresión simple)',
-      'Cada punto es un partido.',
-      'Minutos',
-      'Calificación',
-      rated
-        .filter((m) => m.minutes !== null)
-        .map((m, i) => ({ key: String(i), x: m.minutes as number, y: m.rating as number })),
-    ),
-    qq('jugador-qq', 'su calificación', r),
-  );
+    const of = (keep: (m: PlayerMatchLike) => boolean) => games.filter((g) => keep(g.m)).map((g) => g.v);
+    const home = of((m) => m.home);
+    const away = of((m) => !m.home);
+    const st = of((m) => m.started === true);
+    const sub = of((m) => m.started === false);
+    const rows: Extract<Analysis, { kind: 'tests' }>['rows'] = [];
+    if (home.length >= 3 && away.length >= 3) {
+      const t = welch(home, away);
+      rows.push({
+        question: `${What} de local contra visitante`,
+        test: 't de Welch',
+        a: f2(mean(home)),
+        b: f2(mean(away)),
+        letter: 't',
+        statistic: t.statistic,
+        df: f2(t.df as number),
+        p: t.p,
+      });
+      const f = fVariances(home, away);
+      rows.push({
+        question: 'Regularidad de local contra visitante',
+        test: 'F de varianzas',
+        a: '',
+        b: '',
+        letter: 'F',
+        statistic: f.statistic,
+        df: (f.df as number[]).join('; '),
+        p: f.p,
+      });
+    }
+    if (st.length >= 3 && sub.length >= 3) {
+      const t = welch(st, sub);
+      rows.push({
+        question: `${What} de titular contra suplente`,
+        test: 't de Welch',
+        a: f2(mean(st)),
+        b: f2(mean(sub)),
+        letter: 't',
+        statistic: t.statistic,
+        df: f2(t.df as number),
+        p: t.p,
+      });
+    }
+    if (rows.length)
+      out.push(
+        {
+          id: 'jugador-cajas',
+          kind: 'box',
+          title: `${What} según el partido`,
+          intro: `Diagramas de caja de su ${what} en cada grupo de partidos.`,
+          format: 'num',
+          rows: [
+            ...(home.length >= 3 ? [{ label: 'Local', summary: describe(home) }] : []),
+            ...(away.length >= 3 ? [{ label: 'Visitante', summary: describe(away) }] : []),
+            ...(st.length >= 3 ? [{ label: 'Titular', summary: describe(st) }] : []),
+            ...(sub.length >= 3 ? [{ label: 'Suplente', summary: describe(sub) }] : []),
+          ],
+        },
+        {
+          id: 'jugador-pruebas',
+          kind: 'tests',
+          title: '¿Rinde distinto según el partido? (pruebas de hipótesis)',
+          intro: 'H₀ en cada fila: no hay diferencia entre los dos grupos de partidos.',
+          labels: ['Grupo 1', 'Grupo 2'],
+          rows,
+        },
+      );
+    else
+      out.push(
+        emptyAnalysis(
+          'jugador-pruebas',
+          '¿Rinde distinto según el partido? (pruebas de hipótesis)',
+          'Hacen falta al menos 3 partidos en cada grupo (local y visitante, o titular y suplente).',
+        ),
+      );
+    out.push(
+      regressionScatter(
+        'jugador-minutos',
+        `${What} contra minutos jugados (regresión simple)`,
+        'Cada punto es un partido.',
+        'Minutos',
+        What,
+        games.filter((g) => g.m.minutes !== null).map((g, i) => ({ key: String(i), x: g.m.minutes as number, y: g.v })),
+      ),
+    );
+    if (byRating) out.push(qq('jugador-qq', 'su calificación', r));
+  }
   const goals = matches.filter((m) => m.goals !== null && (m.minutes ?? 0) > 0).map((m) => m.goals as number);
   if (goals.some((g) => g > 0)) {
     const lambda = mean(goals);
@@ -831,27 +939,53 @@ export function playerAnalyses(matches: PlayerMatchLike[]): Analysis[] {
       }),
       reading: `P(convierte en un partido) = ${pc(1 - poissonPmf(0, lambda))}. Espera media hasta el próximo gol: ${f2(1 / (1 - poissonPmf(0, lambda)))} partidos.`,
     });
+  } else {
+    const why = goals.length ? 'No convirtió goles en los partidos cargados.' : 'Sin goles por partido en las fuentes.';
+    out.push(
+      emptyAnalysis('jugador-goles', 'Sus goles por partido (Poisson)', why),
+      emptyAnalysis('jugador-marca', '¿Convierte en el próximo partido? (Poisson y geométrica)', why),
+    );
   }
-  return out.filter((a): a is Analysis => a !== null);
+  return out;
 }
 
-/** Comparar: dos jugadores partido a partido. */
+/**
+ * Comparar: dos jugadores partido a partido. Por defecto con la calificación; sin nota (planillas sin
+ * calificación) el que llama pasa otra serie por partido con `metric` (por ejemplo, goles + asistencias, umbral 1).
+ */
 export function compareAnalyses(
   a: { name: string; ratings: number[] },
   b: { name: string; ratings: number[] },
+  metric: { label: string; good: number } = { label: 'Calificación', good: 7 },
 ): Analysis[] {
-  if (a.ratings.length < 3 || b.ratings.length < 3) return [];
+  const label = metric.label;
+  const lower = label.charAt(0).toLowerCase() + label.slice(1);
+  // Con la calificación queda como siempre: «Partidos con 7 o más».
+  const goodRow = `${label === 'Calificación' ? '' : `${lower} de `}${String(metric.good).replace('.', ',')} o más`;
+  const titles = {
+    box: `${label} partido a partido`,
+    ci: `${label} media (intervalos del 95 %)`,
+    tests: '¿Uno rinde más o es más regular? (pruebas de hipótesis)',
+  };
+  if (a.ratings.length < 3 || b.ratings.length < 3) {
+    const why = `Hacen falta al menos 3 partidos con ${lower} de cada uno (${a.name}: ${String(a.ratings.length)}, ${b.name}: ${String(b.ratings.length)}).`;
+    return [
+      emptyAnalysis('comparar-cajas', titles.box, why),
+      emptyAnalysis('comparar-ic', titles.ci, why),
+      emptyAnalysis('comparar-pruebas', titles.tests, why),
+    ];
+  }
   const t = welch(a.ratings, b.ratings);
   const f = fVariances(a.ratings, b.ratings);
-  const ga = a.ratings.filter((v) => v >= 7).length;
-  const gb = b.ratings.filter((v) => v >= 7).length;
+  const ga = a.ratings.filter((v) => v >= metric.good).length;
+  const gb = b.ratings.filter((v) => v >= metric.good).length;
   const z = twoProportions(ga, a.ratings.length, gb, b.ratings.length);
   return [
     {
       id: 'comparar-cajas',
       kind: 'box',
-      title: 'Calificación partido a partido',
-      intro: 'Diagramas de caja de la calificación de cada uno en los partidos que jugó.',
+      title: titles.box,
+      intro: `Diagramas de caja de la ${lower} de cada uno en los partidos que jugó.`,
       format: 'num',
       rows: [
         { label: a.name, summary: describe(a.ratings) },
@@ -861,7 +995,7 @@ export function compareAnalyses(
     {
       id: 'comparar-ic',
       kind: 'ci',
-      title: 'Calificación media (intervalos del 95 %)',
+      title: titles.ci,
       intro: 'Si los intervalos no se tocan, la diferencia es clara.',
       format: 'num',
       rows: [meanCi(a.name, a.ratings), meanCi(b.name, b.ratings)],
@@ -869,12 +1003,12 @@ export function compareAnalyses(
     {
       id: 'comparar-pruebas',
       kind: 'tests',
-      title: '¿Uno rinde más o es más regular? (pruebas de hipótesis)',
+      title: titles.tests,
       intro: 'Dos muestras independientes: los partidos de cada uno. H₀ en cada fila: son iguales.',
       labels: [a.name, b.name],
       rows: [
         {
-          question: 'Calificación media',
+          question: `${label} media`,
           test: 't de Welch',
           a: f2(mean(a.ratings)),
           b: f2(mean(b.ratings)),
@@ -894,7 +1028,7 @@ export function compareAnalyses(
           p: f.p,
         },
         {
-          question: 'Partidos con 7 o más',
+          question: `Partidos con ${goodRow}`,
           test: 'z de dos proporciones',
           a: pc(z.p1),
           b: pc(z.p2),
@@ -920,16 +1054,23 @@ export function styleAnalyses(
     'Coeficiente de Pearson entre las estadísticas cada 90 que usa K-means. Las muy correlacionadas miden casi lo mismo: por eso se resumen en componentes principales. El asterisco marca p < 0,05.',
     keys.map((k) => ({ label: labels[k] ?? k, values: rows.map((r) => r.features[k] as number) })),
   );
-  return a ? [a] : [];
+  return [a];
 }
 
 /** Valor: diagnóstico de la regresión del valor de mercado (residuos). */
 export function valueAnalyses(rows: { name: string; actual: number | null; predicted: number | null }[]): Analysis[] {
   const ok = rows.filter((r) => r.actual && r.predicted && r.actual > 0 && r.predicted > 0);
-  if (ok.length < 8) return [];
+  if (ok.length < 8) {
+    const why = few(ok.length, 8, 'jugadores con valor real y esperado');
+    return [
+      emptyAnalysis('valor-residuos', 'Residuos contra valores ajustados', why),
+      emptyAnalysis('valor-residuos-normal', '¿Los residuos son normales?', why),
+      emptyAnalysis('valor-qq', '¿El residuo es normal? (gráfico Q-Q)', why),
+    ];
+  }
   const fitted = ok.map((r) => Math.log10(r.predicted as number));
   const res = ok.map((r) => Math.log10(r.actual as number) - Math.log10(r.predicted as number));
-  const out: (Analysis | null)[] = [
+  const out: Analysis[] = [
     {
       id: 'valor-residuos',
       kind: 'scatter',
@@ -957,12 +1098,18 @@ export function valueAnalyses(rows: { name: string; actual: number | null; predi
     normalDist('valor-residuos-normal', '¿Los residuos son normales?', 'residuos', res, 6),
     qq('valor-qq', 'el residuo', res),
   ];
-  return out.filter((a): a is Analysis => a !== null);
+  return out;
 }
 
 /** Predictor: inferencia bayesiana de la probabilidad de ganar y aproximación normal a la Poisson. */
 export function predictorAnalyses(matches: TeamMatchLike[]): Analysis[] {
-  if (matches.length < 8) return [];
+  if (matches.length < 8) {
+    const why = few(matches.length, 8, 'partidos');
+    return [
+      emptyAnalysis('bayes', 'Probabilidad de ganar: inferencia clásica y bayesiana', why),
+      emptyAnalysis('normal-poisson', 'Goles en los próximos 10 partidos: Poisson y su aproximación normal', why),
+    ];
+  }
   const n = matches.length;
   const w = matches.filter((m) => m.goalsFor > m.goalsAgainst).length;
   // A priori: un equipo de liga gana cerca del 37 % de sus partidos, con el peso de 10 partidos.
@@ -1020,13 +1167,21 @@ export function predictorAnalyses(matches: TeamMatchLike[]): Analysis[] {
 /** Estadística desglosada: la serie partido a partido de una estadística. */
 export function seriesAnalyses(points: { value: number | null; date: string }[], what: string): Analysis[] {
   const xs = points.filter((p) => p.value !== null).map((p) => p.value as number);
-  if (xs.length < 8) return [];
+  if (xs.length < 8) {
+    const why = few(xs.length, 8, `partidos con ${what}`);
+    return [
+      emptyAnalysis('serie-ic', 'Media por partido (intervalo del 95 %)', why),
+      emptyAnalysis('serie-pruebas', '¿Cambió entre la primera y la segunda mitad? (pruebas de hipótesis)', why),
+      emptyAnalysis('serie-tendencia', 'Tendencia en la temporada (regresión simple)', why),
+      emptyAnalysis('serie-normal', 'Distribución de los valores por partido', why),
+    ];
+  }
   const half = Math.floor(xs.length / 2);
   const first = xs.slice(0, half);
   const second = xs.slice(half);
   const t = welch(first, second);
   const f = fVariances(first, second);
-  const out: (Analysis | null)[] = [
+  const out: Analysis[] = [
     {
       id: 'serie-ic',
       kind: 'ci',
@@ -1074,12 +1229,18 @@ export function seriesAnalyses(points: { value: number | null; date: string }[],
     ),
     normalDist('serie-normal', 'Distribución de los valores por partido', what, xs, 6),
   ];
-  return out.filter((a): a is Analysis => a !== null);
+  return out;
 }
 
 /** Partido: qué tan probable era el resultado con los goles esperados (Poisson independientes). */
 export function matchAnalyses(match: TeamMatchLike, season: TeamMatchLike[]): Analysis[] {
-  if (season.length < 5) return [];
+  if (season.length < 5) {
+    const why = few(season.length, 5, 'partidos en la temporada');
+    return [
+      emptyAnalysis('partido-goles', '¿Qué tan probables eran sus goles? (Poisson)', why),
+      emptyAnalysis('partido-normal', '¿Fue un partido raro? (normal de la diferencia de gol)', why),
+    ];
+  }
   const lf = typeof match.stats.xg === 'number' ? match.stats.xg : mean(season.map((m) => m.goalsFor));
   const la = mean(season.map((m) => m.goalsAgainst));
   let win = 0;

@@ -18,24 +18,145 @@ export interface ShotEvent {
 
 export interface Goal {
   minute: number | null;
-  /** null si la fuente da el minuto sin el goleador (Promiedos, Wikipedia). */
+  /** null si la fuente da el minuto sin el goleador (Wikipedia). */
   player: string | null;
   /** Gol del equipo elegido (Boca u otro club). */
   boca: boolean;
   penalty: boolean;
+  /** Quien dio el pase (Promiedos); null si la fuente no lo dice. */
+  assist?: string | null;
+  ownGoal?: boolean;
 }
 
-/** Goles a partir de los remates (los en contra sin nombre quedan como «Rival»). */
-export function matchGoals(shots: readonly ShotEvent[]): Goal[] {
+/** Goles a partir de los remates (los en contra sin nombre quedan con el nombre del equipo o «Rival»). */
+export function matchGoals(shots: readonly ShotEvent[], teamName: string): Goal[] {
   return shots
     .filter((s) => s.outcome === 'goal')
     .map((s) => ({
       minute: s.minute,
-      player: s.playerName ?? (s.boca ? 'Boca' : 'Rival'),
+      player: s.playerName ?? (s.boca ? teamName : 'Rival'),
       boca: s.boca,
       penalty: s.penalty,
     }))
     .sort((a, b) => (a.minute ?? 0) - (b.minute ?? 0));
+}
+
+/** Evento del partido de `league_match_event` (Promiedos). */
+export interface MatchEvent {
+  /** Equipo del jugador del evento; en el gol en contra, el de quien la metió en su arco (Promiedos). */
+  team: string | null;
+  minute: number | null;
+  added: number | null;
+  period: number | null;
+  kind: string;
+  player: string | null;
+  /** Asistente en el gol; el que sale en el cambio. */
+  other: string | null;
+}
+
+/** Tarjeta, cambio, VAR, palo o penal errado, con su minuto. */
+export interface Incident {
+  minute: number | null;
+  added: number | null;
+  kind: string;
+  /** Del equipo elegido. */
+  own: boolean;
+  player: string | null;
+  other: string | null;
+}
+
+export const INCIDENT_LABELS: Record<string, string> = {
+  amarilla: 'Amarilla',
+  segunda_amarilla: 'Doble amarilla',
+  roja: 'Roja',
+  cambio: 'Cambio',
+  var_anulado: 'Gol anulado por el VAR',
+  palo: 'Palo',
+  penal_errado: 'Penal errado',
+};
+const GOAL_KINDS = new Set(['gol', 'gol_en_contra', 'penal']);
+
+// Orden de juego: tiempo, minuto y descuento (los eventos sin tiempo van por minuto).
+const byTime = (a: MatchEvent, b: MatchEvent) =>
+  (a.period ?? 0) - (b.period ?? 0) || (a.minute ?? 0) - (b.minute ?? 0) || (a.added ?? 0) - (b.added ?? 0);
+
+/** Goles con goleador, asistente y penal desde los eventos; los de la tanda de penales no cuentan. */
+export function eventGoals(events: readonly MatchEvent[], own: (team: string | null) => boolean): Goal[] {
+  return events
+    .filter((e) => GOAL_KINDS.has(e.kind) && e.period !== 5)
+    .toSorted(byTime)
+    .map((e) => ({
+      minute: e.minute,
+      player: e.player,
+      // El gol en contra viene con el equipo del que lo hizo: se le suma al otro.
+      boca: e.kind === 'gol_en_contra' ? e.team !== null && !own(e.team) : own(e.team),
+      penalty: e.kind === 'penal',
+      assist: e.kind === 'gol' ? e.other : null,
+      ownGoal: e.kind === 'gol_en_contra',
+    }));
+}
+
+/** Tarjetas, cambios, VAR, palos y penales errados de los dos, en orden de juego. */
+export function eventIncidents(events: readonly MatchEvent[], own: (team: string | null) => boolean): Incident[] {
+  return events
+    .filter((e) => e.kind in INCIDENT_LABELS && e.period !== 5)
+    .toSorted(byTime)
+    .map((e) => ({
+      minute: e.minute,
+      added: e.added,
+      kind: e.kind,
+      own: own(e.team),
+      player: e.player,
+      other: e.kind === 'cambio' ? e.other : null,
+    }));
+}
+
+/**
+ * Remate de `league_match_shot` (0..100, el que remata ataca hacia x=100) en la escala del mapa de
+ * StrikerAPI: x = distancia al arco en fracción de media cancha, y = ancho de 0 a 1.
+ */
+export const shotPoint = (x: number, y: number) => ({ x: (100 - x) / 50, y: y / 100 });
+
+/** Momentum desde el equipo elegido: la fuente da positivo cuando domina el local. */
+export function sideMomentum(
+  rows: readonly { minute: number | null; value: number | null }[],
+  home: boolean,
+): { minute: number; value: number }[] {
+  return rows
+    .flatMap((r) =>
+      r.minute === null || r.value === null ? [] : [{ minute: r.minute, value: home ? r.value : -r.value }],
+    )
+    .toSorted((a, b) => a.minute - b.minute);
+}
+
+/**
+ * Busca a un jugador por nombre entre otros de otra fuente: igual sin tildes ni mayúsculas o, si no,
+ * el único con el mismo apellido (Bzzoiro escribe «L. Paredes», Promiedos «Leandro Paredes»).
+ */
+export function sameName<T>(name: string, rows: readonly T[], nameOf: (r: T) => string): T | undefined {
+  const key = plain(name);
+  const exact = rows.find((r) => plain(nameOf(r)) === key);
+  if (exact) return exact;
+  const last = (s: string) => plain(s).split(/\s+/).at(-1) ?? '';
+  const same = rows.filter((r) => last(nameOf(r)) === last(name));
+  return same.length === 1 ? same[0] : undefined;
+}
+
+/**
+ * Previa del predictor para el partido: backtest del mismo día (±1 por el huso de cada fuente) y, si hay
+ * más de uno, el que tiene al rival.
+ */
+export function pickPrediction<P extends { kind: string; date: string | null; home: string; away: string }>(
+  predictions: readonly P[],
+  date: string,
+  opponent: string,
+): P | undefined {
+  const day = Date.parse(date);
+  const near = predictions.filter(
+    (p) => p.kind === 'backtest' && p.date !== null && Math.abs(Date.parse(p.date) - day) <= 86_400_000,
+  );
+  const rival = plain(opponent);
+  return near.find((p) => plain(p.home) === rival || plain(p.away) === rival) ?? near[0];
 }
 
 /** Partido anterior y siguiente del equipo por fecha y hora. */
@@ -117,12 +238,12 @@ const SHEET = [
   ['Suspendidos', 'suspended'],
 ] as const;
 
-/** Planilla de `league_result` desde el equipo elegido: solo las filas que la fuente trae. */
+/** Planilla de `league_result` desde el equipo elegido: todas las filas, null (n/d) si la fuente no la trae. */
 export function sheetLines(r: ResultLike, home: boolean): SheetLine[] {
-  return SHEET.flatMap(([label, key]) => {
+  return SHEET.map(([label, key]) => {
     const h = r[`${key}_home`] ?? null;
     const a = r[`${key}_away`] ?? null;
-    return h === null && a === null ? [] : [{ label, own: home ? h : a, rival: home ? a : h }];
+    return { label, own: home ? h : a, rival: home ? a : h };
   });
 }
 

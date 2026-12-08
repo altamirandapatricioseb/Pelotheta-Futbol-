@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { LandingData } from '@/lib/data/landing';
 import type { PlayerRow, StatDef, TeamMatchRow } from '@/lib/stats/catalog';
 
-import { CHARTS, type ChartContext } from './definitions';
+import { CHARTS, shortComp, type ChartContext } from './definitions';
 
 // El catálogo es la fuente única (data/chart_catalog.csv): cada gráfico con datos tiene que
 // tener su dibujo y ninguno «sin datos» puede dibujarse con datos inventados.
@@ -28,6 +28,20 @@ describe('definiciones de los gráficos', () => {
     const ids = new Set(rows.map((r) => r.id));
     const unavailable = new Set(rows.filter((r) => !r.available).map((r) => r.id));
     expect(Object.keys(CHARTS).filter((id) => unavailable.has(id) || !ids.has(id))).toEqual([]);
+  });
+
+  it('los rótulos cortos de competición sirven para cualquier liga', () => {
+    expect(
+      [
+        'Liga Profesional: Torneo Clausura',
+        'Primera División: Torneo Apertura',
+        'CONMEBOL Copa Libertadores',
+        'Copa Sudamericana',
+        'Copa Argentina',
+        'Copa do Brasil',
+        'Série A',
+      ].map(shortComp),
+    ).toEqual(['Clausura', 'Apertura', 'Libertadores', 'Sudamericana', 'C. Argentina', 'C. do Brasil', 'Série A']);
   });
 
   it('el piso de 50 gráficos con datos se cumple', () => {
@@ -52,6 +66,7 @@ const EMPTY: LandingData = {
   leaders: [],
   referees: [],
   previousSeason: [],
+  tableEvolution: [],
   leaguePpg: null,
   params: {},
   situations: {},

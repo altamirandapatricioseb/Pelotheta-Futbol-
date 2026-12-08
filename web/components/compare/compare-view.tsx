@@ -40,6 +40,7 @@ import {
   type StatComparison,
 } from '@/lib/compare/compare';
 import type { CompetitionOption } from '@/lib/data/players';
+import type { ErrorCode } from '@/lib/errors';
 import { buildXlsx, type Cell } from '@/lib/export/xlsx';
 import { formatStat, type PlayerRow, type StatDef } from '@/lib/stats/catalog';
 import type { Id } from '@/lib/team-cookie';
@@ -83,6 +84,8 @@ interface CompareViewProps {
   competitions: CompetitionOption[];
   initial: CompareState;
   breakdown: BreakdownData | null;
+  /** La serie del desglose no se pudo leer. */
+  breakdownError?: ErrorCode | null;
 }
 
 // Muestra pequeña (9.1): menos de 900 minutos en la temporada; en períodos cortos, menos de 270.
@@ -138,6 +141,7 @@ export function CompareView({
   competitions,
   initial,
   breakdown,
+  breakdownError = null,
 }: CompareViewProps) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -288,8 +292,19 @@ export function CompareView({
   const conOptions: { value: Con; label: string }[] = [
     { value: 'equipo', label: 'Media del equipo (sin arqueros)' },
     ...LINES.map((l) => ({ value: l.id, label: `Media de ${l.plural.toLocaleLowerCase('es-AR')}` })),
-    { value: 'posicion', label: mine?.role ? `Media de su posición (${mine.role})` : 'Media de su posición' },
-    ...(league.length ? [{ value: 'liga' as const, label: 'Media de su línea en la liga' }] : []),
+    {
+      value: 'posicion',
+      label: mine?.role
+        ? `Media de su posición (${mine.role})`
+        : main
+          ? 'Media de su posición (no informada)'
+          : 'Media de su posición',
+    },
+    // Sin jugadores de la liga la opción se ve igual, deshabilitada y con el motivo.
+    {
+      value: 'liga',
+      label: league.length ? 'Media de su línea en la liga' : 'Media de su línea en la liga (sin datos de la liga)',
+    },
     { value: 'jugador', label: league.length ? 'Otro jugador (del plantel o de la liga)' : 'Otro jugador' },
   ];
 
@@ -346,7 +361,11 @@ export function CompareView({
             >
               <option value="">Elegí con qué compararlo…</option>
               {conOptions.map((o) => (
-                <option key={o.value} value={o.value} disabled={o.value === 'posicion' && !mine?.role}>
+                <option
+                  key={o.value}
+                  value={o.value}
+                  disabled={(o.value === 'posicion' && !mine?.role) || (o.value === 'liga' && !league.length)}
+                >
                   {o.label}
                 </option>
               ))}
@@ -379,12 +398,22 @@ export function CompareView({
         {con === 'jugador' ? (
           <fieldset className="cmp-medias">
             <legend>Sumar medias</legend>
-            {MEDIAS.filter((m) => m.kind !== 'liga' || league.length).map((m) => {
+            {MEDIAS.map((m) => {
               const label = referenceLabel(m, mine, players, league);
               const checked = extra.some((r) => sameRef(r, m));
-              const disabled = m.kind === 'posicion' && !mine?.role;
+              const disabled = (m.kind === 'posicion' && !mine?.role) || (m.kind === 'liga' && !league.length);
               return (
-                <label key={label.long} className={`cmp-check${disabled ? ' cmp-check--off' : ''}`}>
+                <label
+                  key={label.long}
+                  className={`cmp-check${disabled ? ' cmp-check--off' : ''}`}
+                  title={
+                    m.kind === 'liga' && !league.length
+                      ? 'No hay datos de los jugadores de la liga'
+                      : m.kind === 'posicion' && !mine?.role
+                        ? 'Su posición no está informada'
+                        : undefined
+                  }
+                >
                   <input
                     type="checkbox"
                     checked={checked}
@@ -521,7 +550,14 @@ export function CompareView({
 
       {!main || !model ? (
         <div className="under-construction cmp-empty">
-          <p className="text-lg font-bold">Elegí un jugador para empezar.</p>
+          <p className="text-lg font-bold">
+            {players.length ? 'Elegí un jugador para empezar.' : 'Todavía no hay partidos cargados para este período.'}
+          </p>
+          {players.length ? null : (
+            <p className="text-muted">
+              Se completan con la próxima actualización. Mientras, probá con otro período o con todas las competiciones.
+            </p>
+          )}
           <p className="text-muted">
             Podés compararlo con la media de {teamName}, con la media de una línea (arqueros, defensores, mediocampistas
             o delanteros), con la media de su posición
@@ -554,6 +590,7 @@ export function CompareView({
           stat={stat}
           catalog={catalog}
           breakdown={breakdown}
+          breakdownError={breakdownError}
           pending={pending}
         />
       )}
@@ -595,6 +632,7 @@ interface CompareBodyProps {
   stat: string | null;
   catalog: StatDef[];
   breakdown: BreakdownData | null;
+  breakdownError: ErrorCode | null;
   pending: boolean;
 }
 
@@ -621,6 +659,7 @@ function CompareBody({
   stat,
   catalog,
   breakdown,
+  breakdownError,
   pending,
 }: CompareBodyProps) {
   const { pool, valid, dropped, groups, labels, lines, stats, rows } = model;
@@ -922,15 +961,15 @@ function CompareBody({
                 />
               </div>
             </article>
-            {radarSections.length >= 3 ? (
-              <article className="chart-card">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h3 className="text-base font-bold">Percentil medio por categoría</h3>
-                    <p className="text-xs text-muted">
-                      0 a 100 dentro del grupo de comparación (100 = el mejor). Las medias, donde cae su valor.
-                    </p>
-                  </div>
+            <article className="chart-card">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold">Percentil medio por categoría</h3>
+                  <p className="text-xs text-muted">
+                    0 a 100 dentro del grupo de comparación (100 = el mejor). Las medias, donde cae su valor.
+                  </p>
+                </div>
+                {radarSections.length >= 3 ? (
                   <button
                     type="button"
                     className="icon-button focus-ring"
@@ -945,7 +984,9 @@ function CompareBody({
                     <ImageIcon size={18} aria-hidden="true" />
                     <span className="sr-only">Descargar PNG</span>
                   </button>
-                </div>
+                ) : null}
+              </div>
+              {radarSections.length >= 3 ? (
                 <div ref={radarRef}>
                   <Radar
                     axes={radarSections.map((s) => s.section.short)}
@@ -962,8 +1003,13 @@ function CompareBody({
                     label={`Percentil medio de ${main.name} en cada categoría, con sus referencias`}
                   />
                 </div>
-              </article>
-            ) : null}
+              ) : (
+                <p className="text-sm text-muted">
+                  Hacen falta 3 categorías con percentil para el radar
+                  {radarSections.length ? ` (hay ${String(radarSections.length)})` : ''}.
+                </p>
+              )}
+            </article>
           </div>
         </section>
       ) : activeView === 'desglose' ? (
@@ -981,6 +1027,7 @@ function CompareBody({
           )}
           data={breakdownReady ? breakdown : null}
           loading={pending || (breakdownStat !== null && !breakdownReady)}
+          error={pending ? null : breakdownError}
         />
       ) : (
         sections

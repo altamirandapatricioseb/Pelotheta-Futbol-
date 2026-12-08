@@ -5,7 +5,7 @@ import { motion } from 'motion/react';
 import { StatReading } from '@/components/stats/stat-reading';
 import { NOT_AVAILABLE } from '@/lib/format';
 import { aggregateTeam, formatStat, type StatDef, type TeamMatchRow } from '@/lib/stats/catalog';
-import { leagueComparison, type ClubRow } from '@/lib/stats/league';
+import { hasLeagueStat, leagueComparison, type ClubRow } from '@/lib/stats/league';
 
 interface SeasonBoardProps {
   rows: TeamMatchRow<number | string>[];
@@ -66,9 +66,12 @@ export function SeasonBoard({
               <span className="text-3xl font-extrabold tabular">
                 {total === null ? <span className="text-muted">{NOT_AVAILABLE}</span> : formatStat(total, stat, false)}
               </span>
-              {average !== null ? (
+              {stat.per90 ? (
                 <span className="text-xs text-muted">
-                  Promedio por partido: <span className="font-bold text-fg">{formatStat(average, stat, true)}</span>
+                  Promedio por partido:{' '}
+                  <span className="font-bold text-fg">
+                    {average === null ? NOT_AVAILABLE : formatStat(average, stat, true)}
+                  </span>
                 </span>
               ) : null}
               {league ? (
@@ -76,6 +79,8 @@ export function SeasonBoard({
                   Liga: <span className="font-bold text-fg">{formatStat(league.average, stat, true)}</span> por partido
                   {league.teamPercentile !== null ? ` · ${teamName}, percentil ${String(league.teamPercentile)}` : ''}
                 </span>
+              ) : hasLeagueStat(stat.id) ? (
+                <span className="text-xs text-muted">Liga: {NOT_AVAILABLE}</span>
               ) : null}
               <Sparkline values={series} />
               <StatReading text={stat.reading} compact />

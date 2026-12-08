@@ -16,7 +16,7 @@ import {
   type Venue,
 } from '@/lib/models/predictor';
 
-import { dec2, dec3, num, pct, pValue, Section, Tiles, WaitingData } from './common';
+import { dec2, dec3, num, pct, pValue, Section, Tiles } from './common';
 import { SortableTable } from './sortable-table';
 import { ProbabilityPanel } from './probability-panel';
 
@@ -30,7 +30,7 @@ interface Props {
   nextRival?: NextRival | null;
 }
 
-const SOURCE =
+const BOCA_SOURCE =
   'Pipeline Pelotheta (resultados: Promiedos, StrikerAPI y transfermarkt-datasets; valor de planteles: transfermarkt-datasets)';
 const COMPETITIONS: Record<string, string> = {
   liga: 'Liga Profesional',
@@ -133,28 +133,18 @@ export function PredictorView({ team, run, predictions, strengths, tests, nextRi
     return own > other ? 'Ganó' : own === other ? 'Empató' : 'Perdió';
   };
 
-  if (!run || run.status !== 'ok' || !glm || !ownRow) {
-    return (
-      <div className="grid gap-8">
-        <WaitingData
-          title="El predictor espera resultados de la liga"
-          message={run?.message ?? 'Todavía no corrió el pipeline con el paso de modelos.'}
-        />
-        {backtest.length > 0 ? (
-          <Section
-            id="backtest"
-            title="¿Acierta? Backtest sin mirar el futuro"
-            intro="Cada partido de la liga de este año se predijo solo con los partidos anteriores."
-          >
-            <BacktestTable team={team} backtest={backtest} outcome={outcome} />
-          </Section>
-        ) : null}
-        <Section id="probabilidad" title="Probabilidad del equipo">
-          <ProbabilityPanel tests={tests} updated={updated} />
-        </Section>
-      </div>
-    );
-  }
+  // Sin modelo o sin el club en él, la misma interfaz con cada tarjeta vacía y el motivo (nunca se oculta).
+  const waiting =
+    !run || run.status !== 'ok' || !glm || !ownRow
+      ? (run?.message ?? 'Todavía no corrió el pipeline con el paso de modelos.')
+      : null;
+  // El run de Boca trae el club (team_name); los de liga, sus fuentes: de ahí salen los textos.
+  const pipelineRun = typeof run?.params.team_name === 'string';
+  const goalsOnly = run?.params.variables_note === 'goles';
+  const SOURCE = pipelineRun
+    ? BOCA_SOURCE
+    : `Pelotheta, cálculo propio (resultados: ${typeof run?.params.sources === 'string' ? run.params.sources : 'Promiedos, Wikipedia y comunidadfutve'})`;
+  const usesValue = glm?.names.includes('valor') ?? false;
 
   const profileOf = (s: Strength): Profile => ({
     name: s.team,
@@ -182,18 +172,25 @@ export function PredictorView({ team, run, predictions, strengths, tests, nextRi
     country === ZONE ? 'Media de toda la zona' : league === COUNTRY_MEAN ? `Media de ${country}` : `Media de ${league}`;
   const rivalProfile = picked ? profileOf(picked) : average(meanLabel, group.map(profileOf));
   const rivalName = rivalProfile.name;
-  const lam = lambdas(glm, profileOf(ownRow), rivalProfile, venue);
-  const matrix = scoreMatrix(lam.own, lam.rival);
-  const result = outcomes(matrix);
-  const sim = simulate(lam.own, lam.rival);
-  const view = { matrix, lambdaOwn: lam.own, lambdaRival: lam.rival, ...result, sim };
+  // Valor mostrado del rival: el suyo, o la media si todos lo tienen (1 es solo el relleno del cálculo).
+  const rivalValue = picked
+    ? picked.value
+    : group.length && group.every((s) => s.value !== null)
+      ? rivalProfile.value
+      : null;
+  const ownValue = ownRow?.value ?? null;
+  const lam = !waiting && glm && ownRow ? lambdas(glm, profileOf(ownRow), rivalProfile, venue) : null;
+  const matrix = lam ? scoreMatrix(lam.own, lam.rival) : [];
+  const view = lam
+    ? { matrix, lambdaOwn: lam.own, lambdaRival: lam.rival, ...outcomes(matrix), sim: simulate(lam.own, lam.rival) }
+    : null;
   const variables = (Array.isArray(m.variables) ? m.variables : []) as unknown as VariableRow[];
   const coefs = (Array.isArray(m.coefs) ? m.coefs : []) as unknown as CoefRow[];
   const chosenSet = typeof m.chosen === 'string' ? m.chosen : '';
   const leagueStrengths = strengths.filter((s) => s.competition === 'liga');
-  const size = view.matrix.length;
-  const ownPmf = view.matrix.map((row) => row.reduce((a, b) => a + b, 0));
-  const rivalPmf = (view.matrix[0] ?? []).map((_, j) => view.matrix.reduce((a, row) => a + (row[j] ?? 0), 0));
+  const size = matrix.length;
+  const ownPmf = matrix.map((row) => row.reduce((a, b) => a + b, 0));
+  const rivalPmf = (matrix[0] ?? []).map((_, j) => matrix.reduce((a, row) => a + (row[j] ?? 0), 0));
   const calibration = (Array.isArray(m.calibration) ? m.calibration : []) as {
     bin: number;
     predicted: number;
@@ -207,8 +204,9 @@ export function PredictorView({ team, run, predictions, strengths, tests, nextRi
       <Section
         id="partido"
         title="Elegí el rival"
-        intro="Por defecto, contra el equipo promedio de la liga. Elegí país, liga y equipo, o quedate con la media de una liga, de un país o de toda la zona. El modelo espera goles para cada uno con lo que hace y recibe (con más peso a lo reciente), el valor de los planteles y la localía. No son cuotas: son probabilidades del modelo."
+        intro={`Por defecto, contra el equipo promedio de la liga. Elegí país, liga y equipo, o quedate con la media de una liga, de un país o de toda la zona. El modelo espera goles para cada uno con lo que hace y recibe (con más peso a lo reciente)${usesValue ? ', el valor de los planteles' : ''} y la localía. No son cuotas: son probabilidades del modelo.`}
       >
+        {waiting ? <p className="text-sm text-muted">{waiting}</p> : null}
         <div className="selector-grid">
           <label className="field">
             <span>País del rival</span>
@@ -296,7 +294,7 @@ export function PredictorView({ team, run, predictions, strengths, tests, nextRi
           {team} contra <strong>{rivalName}</strong>
           {rivalProfile.count > 1 ? ` (${String(rivalProfile.count)} equipos)` : ''} · {venueText}.
           {rivalProfile.estimated
-            ? ' Hay clubes sin datos en las fuentes abiertas: su valor de plantel es un supuesto (el típico de un club de la liga; uno de Primera Nacional, el 40 % del más barato de Primera). Tomalo como orientativo.'
+            ? ` Hay clubes sin datos en las fuentes abiertas: su valor de plantel es un supuesto (el típico de un club de la liga${homeCountry === 'Argentina' ? '; uno de Primera Nacional, el 40 % del más barato de Primera' : ''}). Tomalo como orientativo.`
             : ''}
           {picked && picked.competition !== 'liga' && COMPETITIONS[picked.competition]
             ? ` Rival de ${compName(picked.competition)} esta temporada.`
@@ -306,20 +304,21 @@ export function PredictorView({ team, run, predictions, strengths, tests, nextRi
           items={[
             {
               label: `Goles esperados de ${team}`,
-              value: dec2(view.lambdaOwn),
+              value: dec2(view?.lambdaOwn),
               help: 'λ: el promedio de goles que haría si se jugara este partido muchas veces.',
             },
             {
               label: 'Goles esperados del rival',
-              value: dec2(view.lambdaRival),
+              value: dec2(view?.lambdaRival),
               help: 'λ del rival, con la misma idea.',
             },
-            { label: 'Gana', value: pct(view.win) },
-            { label: 'Empata', value: pct(view.draw) },
-            { label: 'Pierde', value: pct(view.loss) },
+            { label: 'Gana', value: pct(view?.win) },
+            { label: 'Empata', value: pct(view?.draw) },
+            { label: 'Pierde', value: pct(view?.loss) },
             {
               label: 'Marcador más probable',
               value: (() => {
+                if (!view) return 'n/d';
                 let best = { i: 0, j: 0, p: -1 };
                 view.matrix.forEach((row, i) => {
                   row.forEach((p, j) => {
@@ -332,14 +331,14 @@ export function PredictorView({ team, run, predictions, strengths, tests, nextRi
             },
             {
               label: 'Puntos esperados',
-              value: dec2(3 * view.win + view.draw),
+              value: view ? dec2(3 * view.win + view.draw) : 'n/d',
               help: '3 × P(gana) + 1 × P(empata): los puntos que sacaría en promedio.',
             },
             {
               label: 'Valor de los planteles',
-              value: ownRow.value === null ? 'n/d' : `${dec2(M(ownRow.value))} M €`,
-              hint: `Rival: ${dec2(M(rivalProfile.value))} M €${rivalProfile.estimated ? ' (con supuestos)' : ''}`,
-              help: 'Suma de los valores de mercado de cada plantel (transfermarkt-datasets); en una media, la media geométrica. Es la variable que más mejoró las predicciones.',
+              value: ownValue === null ? 'n/d' : `${dec2(M(ownValue))} M €`,
+              hint: `Rival: ${rivalValue === null ? 'n/d' : `${dec2(M(rivalValue))} M €`}${rivalProfile.estimated ? ' (con supuestos)' : ''}`,
+              help: `Suma de los valores de mercado de cada plantel (transfermarkt-datasets); en una media, la media geométrica. ${usesValue ? 'Es la variable que más mejoró las predicciones.' : 'El modelo de esta liga no la usa: sin valores de todos los planteles, no entra.'}`,
             },
           ]}
         />
@@ -350,30 +349,37 @@ export function PredictorView({ team, run, predictions, strengths, tests, nextRi
             title="Gana, empata o pierde: cuenta exacta contra simulación"
             source={SOURCE}
             updated={updated}
-            coverage={`Monte Carlo: ${view.sim.n.toLocaleString('es-AR')} partidos simulados`}
-            table={{
-              head: ['Resultado', 'Exacta', 'Simulación'],
-              rows: [
-                ['Gana', view.win, view.sim.win],
-                ['Empata', view.draw, view.sim.draw],
-                ['Pierde', view.loss, view.sim.loss],
-              ],
-            }}
+            coverage={view ? `Monte Carlo: ${view.sim.n.toLocaleString('es-AR')} partidos simulados` : undefined}
+            empty={waiting ?? undefined}
+            table={
+              view
+                ? {
+                    head: ['Resultado', 'Exacta', 'Simulación'],
+                    rows: [
+                      ['Gana', view.win, view.sim.win],
+                      ['Empata', view.draw, view.sim.draw],
+                      ['Pierde', view.loss, view.sim.loss],
+                    ],
+                  }
+                : undefined
+            }
           >
-            <BarChart
-              labels={['Gana', 'Empata', 'Pierde']}
-              format={(v) => pct(v)}
-              series={[
-                { id: 'exacta', label: 'Cuenta exacta', slot: 1, values: [view.win, view.draw, view.loss] },
-                {
-                  id: 'sim',
-                  label: 'Frecuencia simulada',
-                  slot: 2,
-                  values: [view.sim.win, view.sim.draw, view.sim.loss],
-                },
-              ]}
-              label="Probabilidad de ganar, empatar y perder, exacta y simulada"
-            />
+            {view ? (
+              <BarChart
+                labels={['Gana', 'Empata', 'Pierde']}
+                format={(v) => pct(v)}
+                series={[
+                  { id: 'exacta', label: 'Cuenta exacta', slot: 1, values: [view.win, view.draw, view.loss] },
+                  {
+                    id: 'sim',
+                    label: 'Frecuencia simulada',
+                    slot: 2,
+                    values: [view.sim.win, view.sim.draw, view.sim.loss],
+                  },
+                ]}
+                label="Probabilidad de ganar, empatar y perder, exacta y simulada"
+              />
+            ) : null}
           </ChartCard>
           <ChartCard
             id="pred-matriz"
@@ -382,15 +388,16 @@ export function PredictorView({ team, run, predictions, strengths, tests, nextRi
             source={SOURCE}
             updated={updated}
             coverage="Cada celda: probabilidad de ese marcador. Se multiplican las de cada equipo porque sus goles se toman independientes"
+            empty={waiting ?? undefined}
             table={{
               head: [`${team} \\ ${rivalName}`, ...goals(size)],
-              rows: view.matrix.map((row, i) => [String(i), ...row.map((c) => Number((c * 100).toFixed(1)))]),
+              rows: matrix.map((row, i) => [String(i), ...row.map((c) => Number((c * 100).toFixed(1)))]),
             }}
           >
             <Heatmap
               rows={goals(size).map((g) => `${team.split(' ')[0] ?? team} ${g}`)}
               cols={goals(size)}
-              values={view.matrix.map((row) => row.map((c) => Number((c * 100).toFixed(1))))}
+              values={matrix.map((row) => row.map((c) => Number((c * 100).toFixed(1))))}
               label={`Probabilidad en porcentaje de cada marcador entre ${team} y ${rivalName}`}
             />
           </ChartCard>
@@ -400,7 +407,8 @@ export function PredictorView({ team, run, predictions, strengths, tests, nextRi
             title="Goles de cada equipo"
             source={SOURCE}
             updated={updated}
-            coverage={`Distribución de Poisson: el promedio es λ (${dec2(view.lambdaOwn)} y ${dec2(view.lambdaRival)})`}
+            coverage={`Distribución de Poisson: el promedio es λ (${dec2(view?.lambdaOwn)} y ${dec2(view?.lambdaRival)})`}
+            empty={waiting ?? undefined}
             table={{
               head: ['Goles', team, rivalName],
               rows: ownPmf.map((p, i) => [String(i), p, rivalPmf[i] ?? 0]),
@@ -459,6 +467,11 @@ export function PredictorView({ team, run, predictions, strengths, tests, nextRi
             source={SOURCE}
             updated={updated}
             coverage="Sobre la diagonal, el modelo dice 40 % y pasa el 40 % de las veces"
+            empty={
+              calibration.some((c) => c.observed !== null)
+                ? undefined
+                : 'Sin predicciones previas con resultado para calibrar en esta liga.'
+            }
             table={{
               head: ['Probabilidad predicha', 'Predicciones', 'Frecuencia observada'],
               rows: calibration.map((c) => [
@@ -490,6 +503,7 @@ export function PredictorView({ team, run, predictions, strengths, tests, nextRi
             source={SOURCE}
             updated={updated}
             coverage="Defensa: goles recibidos contra el promedio, más bajo es mejor"
+            empty={leagueStrengths.length ? undefined : (waiting ?? 'Sin fuerzas de los clubes de la liga.')}
             table={{
               head: ['Club', 'Ataque', 'Defensa', 'GF', 'GC', 'Valor del plantel (M €)'],
               rows: [...leagueStrengths]
@@ -515,17 +529,24 @@ export function PredictorView({ team, run, predictions, strengths, tests, nextRi
             />
           </ChartCard>
         </div>
-        {backtest.length > 0 ? <BacktestTable team={team} backtest={backtest} outcome={outcome} /> : null}
+        <BacktestTable team={team} backtest={backtest} outcome={outcome} />
       </Section>
 
       <Section
         id="variables"
         title="Qué estadísticas usa"
-        intro={`Se probaron varias combinaciones de estadísticas y quedó la que mejor predijo los partidos de este año: «${chosenSet}». Agregar más no siempre ayuda: el Elo y la racha reciente ya están contenidos en los goles y el valor del plantel, y sumarlos empeoró un poco las predicciones.`}
+        intro={
+          goalsOnly
+            ? `Para esta liga el modelo completo todavía no se entrenó: se usa «${chosenSet}», con los goles que hace y recibe cada club y la localía, calculado con los resultados de la liga.`
+            : chosenSet
+              ? `Se probaron varias combinaciones de estadísticas y quedó la que mejor predijo los partidos de este año: «${chosenSet}». Agregar más no siempre ayuda: el Elo y la racha reciente ya están contenidos en los goles y el valor del plantel, y sumarlos empeoró un poco las predicciones.`
+              : 'Las combinaciones de estadísticas probadas y sus coeficientes aparecen cuando el modelo se entrene con los partidos de la liga.'
+        }
       >
         <SortableTable
           caption="Combinaciones de estadísticas probadas y su error en el backtest"
           rows={variables}
+          empty={waiting ?? 'Sin combinaciones probadas para esta liga.'}
           rowKey={(v) => v.label}
           current={(v) => v.label === chosenSet}
           columns={[
@@ -564,6 +585,11 @@ export function PredictorView({ team, run, predictions, strengths, tests, nextRi
         <SortableTable
           caption="Cuánto pesa cada estadística en los goles esperados"
           rows={coefs.filter((c) => c.id !== 'intercepto')}
+          empty={
+            goalsOnly
+              ? 'El modelo «Solo goles» no tiene regresión: ataque, defensa y localía entran con peso 1.'
+              : (waiting ?? 'Sin coeficientes para esta liga.')
+          }
           rowKey={(c) => c.id}
           columns={[
             { id: 'label', label: 'Estadística', value: (c) => c.label },
@@ -599,7 +625,12 @@ export function PredictorView({ team, run, predictions, strengths, tests, nextRi
         title="Probabilidad del equipo"
         intro="Pruebas de hipótesis e intervalos con los partidos de liga: si los goles se parecen a una Poisson (la base de este predictor), si la localía cambia el resultado y dónde está la media verdadera."
       >
-        <ProbabilityPanel tests={tests} updated={updated} />
+        <ProbabilityPanel
+          tests={tests}
+          updated={updated}
+          teamName={team}
+          source={pipelineRun ? undefined : 'Cálculo propio'}
+        />
       </Section>
     </div>
   );
@@ -619,6 +650,7 @@ function BacktestTable({
     <SortableTable
       caption={`Predicción previa de cada partido de ${team} y resultado`}
       rows={[...backtest].reverse()}
+      empty={`Sin predicciones previas de partidos de ${team}: el backtest es de los partidos de liga con historial.`}
       rowKey={(p) => `${p.date ?? ''}-${p.home}-${p.away}`}
       columns={[
         { id: 'date', label: 'Fecha', value: (p) => p.date },

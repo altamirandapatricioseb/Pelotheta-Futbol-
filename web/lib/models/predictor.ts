@@ -141,3 +141,113 @@ export function simulate(own: number, rival: number, n = 10_000, seed = 2026) {
   }
   return { n, win: win / n, draw: draw / n, loss: (n - win - draw) / n };
 }
+
+export interface ScoredGame {
+  home: string;
+  away: string;
+  homeGoals: number;
+  awayGoals: number;
+}
+
+export interface GoalsStrength {
+  team: string;
+  attackHome: number;
+  attackAway: number;
+  defenseHome: number;
+  defenseAway: number;
+  goalsFor: number;
+  goalsAgainst: number;
+}
+
+/**
+ * Respaldo «Solo goles» cuando la liga no tiene el modelo del pipeline: ataque y defensa de local y de
+ * visitante = goles del club por partido contra la media de la liga (con un partido promedio de más para
+ * que un 0 no dé ln(0)). Con el glm de abajo, λ local = μ_local · ataque local · defensa visitante del rival.
+ */
+export function goalsOnlyModel(games: readonly ScoredGame[]): {
+  glm: Glm;
+  strengths: GoalsStrength[];
+  muHome: number;
+  muAway: number;
+} | null {
+  if (games.length < 10) return null;
+  const muHome = mean(games.map((g) => g.homeGoals));
+  const muAway = mean(games.map((g) => g.awayGoals));
+  if (muHome <= 0 || muAway <= 0) return null;
+  const teams = [...new Set(games.flatMap((g) => [g.home, g.away]))];
+  // Promedio por partido con un partido «de la media» sumado (encoge a los que jugaron poco).
+  const rate = (xs: number[], mu: number) => (xs.reduce((a, b) => a + b, 0) + mu) / (xs.length + 1) / mu;
+  const strengths = teams.map((team) => {
+    const home = games.filter((g) => g.home === team);
+    const away = games.filter((g) => g.away === team);
+    return {
+      team,
+      attackHome: rate(
+        home.map((g) => g.homeGoals),
+        muHome,
+      ),
+      attackAway: rate(
+        away.map((g) => g.awayGoals),
+        muAway,
+      ),
+      defenseHome: rate(
+        home.map((g) => g.awayGoals),
+        muAway,
+      ),
+      defenseAway: rate(
+        away.map((g) => g.homeGoals),
+        muHome,
+      ),
+      goalsFor: [...home.map((g) => g.homeGoals), ...away.map((g) => g.awayGoals)].reduce((a, b) => a + b, 0),
+      goalsAgainst: [...home.map((g) => g.awayGoals), ...away.map((g) => g.homeGoals)].reduce((a, b) => a + b, 0),
+    };
+  });
+  return {
+    glm: { names: ['ataque', 'defensa', 'local'], beta: [Math.log(muAway), 1, 1, Math.log(muHome / muAway)] },
+    strengths,
+    muHome,
+    muAway,
+  };
+}
+
+export interface BacktestRow {
+  pHome: number;
+  pDraw: number;
+  pAway: number;
+  actualHome: number;
+  actualAway: number;
+}
+
+/**
+ * Métricas del backtest con las predicciones previas de toda la liga (como pipeline/match_predictor.py):
+ * Brier y log-loss del modelo y de la línea de base (siempre la frecuencia de local, empate y visitante),
+ * y la calibración en tramos de 10 %. null sin predicciones con resultado.
+ */
+export function backtestMetrics(rows: readonly BacktestRow[]) {
+  if (!rows.length) return null;
+  const outcome = (r: BacktestRow) => (r.actualHome > r.actualAway ? 0 : r.actualHome === r.actualAway ? 1 : 2);
+  const probs = (r: BacktestRow) => [r.pHome, r.pDraw, r.pAway];
+  const freq = [0, 1, 2].map((k) => rows.filter((r) => outcome(r) === k).length / rows.length);
+  const brierOf = (p: number[], o: number) => p.reduce((s, x, k) => s + (x - (k === o ? 1 : 0)) ** 2, 0);
+  const lossOf = (p: number[], o: number) => -Math.log(Math.max(p[o] ?? 0, 1e-12));
+  const bins = Array.from({ length: 10 }, (_, i) => ({ bin: i / 10, predicted: 0, hits: 0 }));
+  for (const r of rows)
+    probs(r).forEach((p, k) => {
+      const b = bins[Math.min(9, Math.floor(p * 10))];
+      if (!b) return;
+      b.predicted += 1;
+      if (outcome(r) === k) b.hits += 1;
+    });
+  return {
+    evaluated: rows.length,
+    brier: mean(rows.map((r) => brierOf(probs(r), outcome(r)))),
+    brier_base: mean(rows.map((r) => brierOf(freq, outcome(r)))),
+    log_loss: mean(rows.map((r) => lossOf(probs(r), outcome(r)))),
+    log_loss_base: mean(rows.map((r) => lossOf(freq, outcome(r)))),
+    calibration: bins.map((b) => ({
+      bin: b.bin,
+      predicted: b.predicted,
+      observed: b.predicted ? b.hits / b.predicted : null,
+    })),
+  };
+}

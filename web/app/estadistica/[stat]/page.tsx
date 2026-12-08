@@ -75,7 +75,10 @@ export default async function Page({ params, searchParams }: PageProps) {
   return (
     <div className="grid gap-10">
       <StatDetailView detail={detail.data} backHref={backHref} query={query} />
-      <StatsLab analyses={seriesAnalyses(detail.data.series, detail.data.stat.name.toLowerCase())} />
+      <StatsLab
+        analyses={seriesAnalyses(detail.data.series, detail.data.stat.name.toLowerCase())}
+        empty={`Hacen falta al menos 8 partidos de ${detail.data.entityName} con ${detail.data.stat.name.toLocaleLowerCase('es-AR')} para los análisis.`}
+      />
     </div>
   );
 }

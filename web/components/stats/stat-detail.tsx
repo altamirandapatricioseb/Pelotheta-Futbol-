@@ -78,6 +78,8 @@ export function StatDetailView({ detail, backHref, query }: { detail: StatDetail
   const byRival = windows.filter((w) => w.key.startsWith('rival:'));
   const groups = windows.filter((w) => !TIME_WINDOWS.some(([k]) => k === w.key) && !w.key.startsWith('rival:'));
   const goodDelta = (d: number) => (stat.higherIsBetter ? d > 0 : d < 0);
+  // Cada sección queda con su título aunque no haya dato: el motivo reemplaza al contenido.
+  const noData = `${detail.entityName} no tiene ${stat.name.toLocaleLowerCase('es-AR')} en las fuentes abiertas.`;
 
   return (
     <div className="grid gap-8">
@@ -121,8 +123,9 @@ export function StatDetailView({ detail, backHref, query }: { detail: StatDetail
             </p>
           ) : null}
           <p className="text-xs text-muted">
-            Fuente: {stat.source.replaceAll('|', ', ')}
-            {stat.level === 'B' ? '; cálculo propio' : ''}.
+            {withValue.length
+              ? `Fuente: ${stat.source.replaceAll('|', ', ')}${stat.level === 'B' ? '; cálculo propio' : ''}.`
+              : `Fuente: sin dato abierto para ${detail.entityName}.`}
           </p>
         </section>
         <section className="grid content-start gap-2">
@@ -167,18 +170,22 @@ export function StatDetailView({ detail, backHref, query }: { detail: StatDetail
           ))}
         </ul>
         <h3 className="text-base font-bold">Por competición, localía y resultado</h3>
-        <ul className="window-grid">
-          {groups.map((w) => (
-            <WindowCard key={w.key} label={w.label} w={w} fmt={fmt} good={goodDelta} />
-          ))}
-        </ul>
+        {groups.length ? (
+          <ul className="window-grid">
+            {groups.map((w) => (
+              <WindowCard key={w.key} label={w.label} w={w} fmt={fmt} good={goodDelta} />
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted">{noData}</p>
+        )}
       </section>
 
-      {withValue.length ? (
-        <section aria-labelledby="graficos" className="grid gap-3">
-          <h2 id="graficos" className="text-xl font-bold">
-            Gráficos
-          </h2>
+      <section aria-labelledby="graficos" className="grid gap-3">
+        <h2 id="graficos" className="text-xl font-bold">
+          Gráficos
+        </h2>
+        {withValue.length ? (
           <div className="chart-grid-layout">
             <article className="chart-card">
               <h3 className="text-base font-bold">Partido a partido</h3>
@@ -228,9 +235,9 @@ export function StatDetailView({ detail, backHref, query }: { detail: StatDetail
                 label="Cantidad de partidos por rango de valor; resaltado, el rango del último partido"
               />
             </article>
-            {detail.references.length > 1 ? (
-              <article className="chart-card">
-                <h3 className="text-base font-bold">Contra la referencia</h3>
+            <article className="chart-card">
+              <h3 className="text-base font-bold">Contra la referencia</h3>
+              {detail.references.length > 1 ? (
                 <BarChart
                   horizontal
                   labels={detail.references.map((r) => r.label)}
@@ -244,182 +251,207 @@ export function StatDetailView({ detail, backHref, query }: { detail: StatDetail
                         : 'Comparado con el promedio de la liga'
                   }
                 />
-              </article>
-            ) : null}
+              ) : (
+                <p className="text-sm text-muted">
+                  {detail.entity === 'jugador'
+                    ? 'Sin plantel ni posición con este dato para comparar.'
+                    : 'Sin promedio de la liga para esta estadística.'}
+                </p>
+              )}
+            </article>
           </div>
-          {streak ? (
+        ) : (
+          <p className="text-muted">{noData}</p>
+        )}
+        {streak ? (
+          <p className="text-sm">
+            <span className="font-bold">Racha:</span> {streak.count} partido{streak.count === 1 ? '' : 's'} seguido
+            {streak.count === 1 ? '' : 's'} {streak.above ? 'por encima' : 'por debajo'} del promedio de la temporada
+            {stat.higherIsBetter === streak.above ? ' (bien)' : ' (mal)'}.
+          </p>
+        ) : (
+          <p className="text-sm text-muted">
+            <span className="font-bold">Racha:</span>{' '}
+            {season !== null && withValue.length
+              ? 'el último partido quedó justo en el promedio de la temporada.'
+              : 'sin promedio de la temporada para medirla.'}
+          </p>
+        )}
+      </section>
+
+      <section aria-labelledby="ultimo" className="grid gap-2">
+        <h2 id="ultimo" className="text-xl font-bold">
+          Último partido
+        </h2>
+        {last ? (
+          <>
             <p className="text-sm">
-              <span className="font-bold">Racha:</span> {streak.count} partido{streak.count === 1 ? '' : 's'} seguido
-              {streak.count === 1 ? '' : 's'} {streak.above ? 'por encima' : 'por debajo'} del promedio de la temporada
-              {stat.higherIsBetter === streak.above ? ' (bien)' : ' (mal)'}.
-            </p>
-          ) : null}
-        </section>
-      ) : (
-        <p className="text-muted">Sin partidos con dato para esta estadística.</p>
-      )}
-
-      {last ? (
-        <section aria-labelledby="ultimo" className="grid gap-2">
-          <h2 id="ultimo" className="text-xl font-bold">
-            Último partido
-          </h2>
-          <p className="text-sm">
-            {fullDate(last.date)} · {detail.teamName} {last.home ? 'vs' : 'en cancha de'} {last.opponent} ·{' '}
-            {last.goalsFor}-{last.goalsAgainst} ({last.competition}) ·{' '}
-            <Link
-              href={`/partido/${encodeURIComponent(String(last.matchId))}`}
-              className="focus-ring font-semibold text-link hover:underline"
-            >
-              Ver el partido
-            </Link>
-          </p>
-          <p className="text-3xl font-extrabold tabular">
-            {fmt(last.value)}{' '}
-            {season !== null && last.value !== null ? (
-              <span
-                className={`text-base ${goodDelta(last.value - season) ? 'value-best' : last.value === season ? 'text-muted' : 'value-worst'}`}
+              {fullDate(last.date)} · {detail.teamName} {last.home ? 'vs' : 'en cancha de'} {last.opponent} ·{' '}
+              {last.goalsFor}-{last.goalsAgainst} ({last.competition}) ·{' '}
+              <Link
+                href={`/partido/${encodeURIComponent(String(last.matchId))}`}
+                className="focus-ring font-semibold text-link hover:underline"
               >
-                ({last.value >= season ? '+' : '−'}
-                {formatStat(Math.abs(last.value - season), stat, false)} contra su promedio)
-              </span>
-            ) : null}
-          </p>
-        </section>
-      ) : null}
+                Ver el partido
+              </Link>
+            </p>
+            <p className="text-3xl font-extrabold tabular">
+              {fmt(last.value)}{' '}
+              {season !== null && last.value !== null ? (
+                <span
+                  className={`text-base ${goodDelta(last.value - season) ? 'value-best' : last.value === season ? 'text-muted' : 'value-worst'}`}
+                >
+                  ({last.value >= season ? '+' : '−'}
+                  {formatStat(Math.abs(last.value - season), stat, false)} contra su promedio)
+                </span>
+              ) : null}
+            </p>
+          </>
+        ) : (
+          <p className="text-sm text-muted">{noData}</p>
+        )}
+      </section>
 
-      {withValue.length ? (
-        <section aria-labelledby="partidos" className="grid gap-3">
-          <h2 id="partidos" className="text-xl font-bold">
-            Partidos de {detail.entityName}
-          </h2>
-          <div className="flex flex-wrap gap-2">
-            <select
-              aria-label="Filtrar por rival"
-              className="select focus-ring"
-              value={rival}
-              onChange={(e) => {
-                setRival(e.target.value);
-              }}
-            >
-              <option value="">Todos los rivales</option>
-              {rivals.map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Filtrar por competición"
-              className="select focus-ring"
-              value={competition}
-              onChange={(e) => {
-                setCompetition(e.target.value);
-              }}
-            >
-              <option value="">Todas las competiciones</option>
-              {competitions.map(([code, name]) => (
-                <option key={code} value={code}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="data-table-wrap max-h-[420px]">
-            <table className="data-table">
-              <caption className="sr-only">Partidos con {stat.name}</caption>
-              <thead>
-                <tr>
-                  {(
-                    [
-                      ['fecha', 'Fecha'],
-                      ['', 'Rival'],
-                      ['', 'Localía'],
-                      ['', 'Resultado'],
-                      ['valor', stat.short],
-                      ['', 'Contra el promedio'],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <th
-                      key={label}
-                      scope="col"
-                      aria-sort={key && sortBy === key ? (desc ? 'descending' : 'ascending') : undefined}
-                    >
-                      {key ? (
-                        <button
-                          type="button"
-                          className="sort-button focus-ring"
-                          onClick={() => {
-                            if (sortBy === key) setDesc((d) => !d);
-                            else {
-                              setSortBy(key);
-                              setDesc(true);
-                            }
-                          }}
-                        >
-                          {label}
-                        </button>
-                      ) : (
-                        label
-                      )}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {listed.map((p) => {
-                  const d = season !== null && p.value !== null ? p.value - season : null;
-                  return (
-                    <tr key={p.matchId}>
-                      <th scope="row">
-                        <Link
-                          href={`/partido/${encodeURIComponent(String(p.matchId))}`}
-                          className="focus-ring hover:underline"
-                        >
-                          {fullDate(p.date)}
-                        </Link>
-                      </th>
-                      <td>{p.opponent}</td>
-                      <td>{p.home ? 'Local' : 'Visitante'}</td>
-                      <td>
-                        {p.goalsFor}-{p.goalsAgainst} ({p.result})
-                      </td>
-                      <td className="tabular font-bold">{fmt(p.value)}</td>
-                      <td
-                        className={`tabular ${d === null || d === 0 ? 'text-muted' : goodDelta(d) ? 'value-best' : 'value-worst'}`}
+      <section aria-labelledby="partidos" className="grid gap-3">
+        <h2 id="partidos" className="text-xl font-bold">
+          Partidos de {detail.entityName}
+        </h2>
+        {withValue.length ? (
+          <>
+            <div className="flex flex-wrap gap-2">
+              <select
+                aria-label="Filtrar por rival"
+                className="select focus-ring"
+                value={rival}
+                onChange={(e) => {
+                  setRival(e.target.value);
+                }}
+              >
+                <option value="">Todos los rivales</option>
+                {rivals.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filtrar por competición"
+                className="select focus-ring"
+                value={competition}
+                onChange={(e) => {
+                  setCompetition(e.target.value);
+                }}
+              >
+                <option value="">Todas las competiciones</option>
+                {competitions.map(([code, name]) => (
+                  <option key={code} value={code}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="data-table-wrap max-h-[420px]">
+              <table className="data-table">
+                <caption className="sr-only">Partidos con {stat.name}</caption>
+                <thead>
+                  <tr>
+                    {(
+                      [
+                        ['fecha', 'Fecha'],
+                        ['', 'Rival'],
+                        ['', 'Localía'],
+                        ['', 'Resultado'],
+                        ['valor', stat.short],
+                        ['', 'Contra el promedio'],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <th
+                        key={label}
+                        scope="col"
+                        aria-sort={key && sortBy === key ? (desc ? 'descending' : 'ascending') : undefined}
                       >
-                        {d === null ? NOT_AVAILABLE : `${d >= 0 ? '+' : '−'}${formatStat(Math.abs(d), stat, false)}`}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ) : null}
+                        {key ? (
+                          <button
+                            type="button"
+                            className="sort-button focus-ring"
+                            onClick={() => {
+                              if (sortBy === key) setDesc((d) => !d);
+                              else {
+                                setSortBy(key);
+                                setDesc(true);
+                              }
+                            }}
+                          >
+                            {label}
+                          </button>
+                        ) : (
+                          label
+                        )}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {listed.map((p) => {
+                    const d = season !== null && p.value !== null ? p.value - season : null;
+                    return (
+                      <tr key={p.matchId}>
+                        <th scope="row">
+                          <Link
+                            href={`/partido/${encodeURIComponent(String(p.matchId))}`}
+                            className="focus-ring hover:underline"
+                          >
+                            {fullDate(p.date)}
+                          </Link>
+                        </th>
+                        <td>{p.opponent}</td>
+                        <td>{p.home ? 'Local' : 'Visitante'}</td>
+                        <td>
+                          {p.goalsFor}-{p.goalsAgainst} ({p.result})
+                        </td>
+                        <td className="tabular font-bold">{fmt(p.value)}</td>
+                        <td
+                          className={`tabular ${d === null || d === 0 ? 'text-muted' : goodDelta(d) ? 'value-best' : 'value-worst'}`}
+                        >
+                          {d === null ? NOT_AVAILABLE : `${d >= 0 ? '+' : '−'}${formatStat(Math.abs(d), stat, false)}`}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <p className="text-sm text-muted">{noData}</p>
+        )}
+      </section>
 
-      {best && worst ? (
-        <section aria-labelledby="contra-quien" className="grid gap-3">
-          <h2 id="contra-quien" className="text-xl font-bold">
-            Contra quién
-          </h2>
-          <p className="text-sm">
-            Mejor: <span className="value-best font-bold">{fmt(best.value)}</span> contra {best.opponent} (
-            {fullDate(best.date)}). Peor: <span className="value-worst font-bold">{fmt(worst.value)}</span> contra{' '}
-            {worst.opponent} ({fullDate(worst.date)}).
-          </p>
-          {byRival.length ? (
-            <ul className="window-grid">
-              {byRival.map((w) => (
-                <WindowCard key={w.key} label={w.label} w={w} fmt={fmt} good={goodDelta} />
-              ))}
-            </ul>
-          ) : (
-            <p className="text-sm text-muted">Ningún rival se repite dos veces en la temporada.</p>
-          )}
-        </section>
-      ) : null}
+      <section aria-labelledby="contra-quien" className="grid gap-3">
+        <h2 id="contra-quien" className="text-xl font-bold">
+          Contra quién
+        </h2>
+        {best && worst ? (
+          <>
+            <p className="text-sm">
+              Mejor: <span className="value-best font-bold">{fmt(best.value)}</span> contra {best.opponent} (
+              {fullDate(best.date)}). Peor: <span className="value-worst font-bold">{fmt(worst.value)}</span> contra{' '}
+              {worst.opponent} ({fullDate(worst.date)}).
+            </p>
+            {byRival.length ? (
+              <ul className="window-grid">
+                {byRival.map((w) => (
+                  <WindowCard key={w.key} label={w.label} w={w} fmt={fmt} good={goodDelta} />
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted">Ningún rival se repite dos veces en la temporada.</p>
+            )}
+          </>
+        ) : (
+          <p className="text-sm text-muted">{noData}</p>
+        )}
+      </section>
 
       <section aria-labelledby="relacionadas" className="grid gap-3">
         <h2 id="relacionadas" className="text-xl font-bold">

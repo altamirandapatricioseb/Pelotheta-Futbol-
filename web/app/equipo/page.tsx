@@ -86,16 +86,26 @@ export default async function EquipoPage({ searchParams }: PageProps) {
           <ErrorNotice code={standings.code} />
         )}
       </Section>
-      {tests.ok && tests.data.length > 0 ? (
-        <Section
-          id="probabilidad"
-          title="Probabilidad"
-          intro="Pruebas de hipótesis e intervalos con los partidos de liga. El detalle y el predictor de partidos que se apoya en estas distribuciones están en Predictor."
-        >
+      <Section
+        id="probabilidad"
+        title="Probabilidad"
+        intro="Pruebas de hipótesis e intervalos con los partidos de liga. El detalle y el predictor de partidos que se apoya en estas distribuciones están en Predictor."
+      >
+        {!tests.ok ? (
+          <ErrorNotice code={tests.code} />
+        ) : tests.data.length || team.isBoca ? (
           <ProbabilityPanel tests={tests.data} updated={null} />
-        </Section>
+        ) : (
+          // Fuera de Boca las pruebas se calculan acá con los partidos de liga: falta muestra, no una corrida.
+          <p className="text-muted">Hacen falta al menos 8 partidos de liga de {team.name} para las pruebas.</p>
+        )}
+      </Section>
+      {matches.ok ? (
+        <StatsLab
+          analyses={teamAnalyses(matches.data)}
+          empty={`Hacen falta al menos 8 partidos de ${team.name} para los análisis.`}
+        />
       ) : null}
-      {matches.ok ? <StatsLab analyses={teamAnalyses(matches.data)} /> : null}
     </div>
   );
 }

@@ -63,7 +63,7 @@ export default async function AlternativasPage({ searchParams }: PageProps) {
           facts={facts}
         />
       )}
-      {data.ok ? <StatsLab analyses={styleAnalyses(data.data.styles, labels)} /> : null}
+      <StatsLab analyses={styleAnalyses(data.ok ? data.data.styles : [], labels)} />
     </div>
   );
 }

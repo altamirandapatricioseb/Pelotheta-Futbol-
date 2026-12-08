@@ -51,3 +51,15 @@ describe('clubRowsFromMatches', () => {
     expect(rows.find((r) => r.team === 'B')?.stats.red_cards_total).toBeUndefined();
   });
 });
+
+describe('avanzadas del crudo privado', () => {
+  it('xG, pases y precisión de pase como suma sobre suma', () => {
+    const [row] = clubRowsFromMatches([
+      { team: 'A', stats: { matches: 1, xg: 1, passes: 400, passes_accurate: 300 } },
+      { team: 'A', stats: { matches: 1, xg: 2, passes: 100, passes_accurate: 100 } },
+      { team: 'A', stats: { matches: 1 } },
+    ]);
+    expect(row?.stats).toMatchObject({ games: 3, xg_for: 1.5, passes: 250 });
+    expect(row?.stats.pass_accuracy_pct).toBeCloseTo(80);
+  });
+});

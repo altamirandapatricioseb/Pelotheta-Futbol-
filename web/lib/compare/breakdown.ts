@@ -94,13 +94,17 @@ function by<T>(items: readonly T[], keyOf: (t: T) => string): Map<string, T[]> {
   return out;
 }
 
-/** Ventanas de tiempo y de contexto de un jugador, agrupadas como se muestran. */
+/**
+ * Ventanas de tiempo y de contexto de un jugador, agrupadas como se muestran. Las fijas (recientes,
+ * días, localía, resultado, titularidad y minutos) están siempre, con n = 0 si no hay partidos: la
+ * tabla y los gráficos muestran «sin partidos» en vez de desaparecer. Mes, competición y rival salen
+ * de los partidos que hay.
+ */
 export function breakdownWindows(points: readonly BreakdownPoint[], stat: StatDef, lastDate: string): WindowGroup[] {
   const played = points.filter((p) => p.value !== null).toSorted((a, b) => b.date.localeCompare(a.date));
-  const win = (key: string, label: string, list: readonly BreakdownPoint[]): Window[] => {
-    const agg = aggregate(list, stat);
-    return agg.n ? [{ key, label, ...agg }] : [];
-  };
+  const win = (key: string, label: string, list: readonly BreakdownPoint[]): Window[] => [
+    { key, label, ...aggregate(list, stat) },
+  ];
   const groups: WindowGroup[] = [
     {
       id: 'recientes',
@@ -120,7 +124,8 @@ export function breakdownWindows(points: readonly BreakdownPoint[], stat: StatDe
         win(
           `d${String(d)}`,
           `Últimos ${String(d)} días`,
-          played.filter((p) => p.date > daysBefore(lastDate, d)),
+          // Sin fecha del último partido no hay ventana de días (y una fecha vacía no es válida).
+          lastDate ? played.filter((p) => p.date > daysBefore(lastDate, d)) : [],
         ),
       ),
     },
@@ -215,7 +220,7 @@ export function breakdownWindows(points: readonly BreakdownPoint[], stat: StatDe
         .flatMap(([opponent, list]) => win(opponent, opponent, list)),
     },
   ];
-  return groups.filter((g) => g.windows.length > 0);
+  return groups;
 }
 
 export interface MergedMatch {

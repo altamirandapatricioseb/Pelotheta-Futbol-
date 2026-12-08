@@ -138,6 +138,7 @@ export function LineChart({
   pointSlots,
   area = false,
   includeZero = true,
+  invert = false,
   label,
 }: {
   labels: string[];
@@ -146,6 +147,8 @@ export function LineChart({
   pointSlots?: (Slot | null)[];
   area?: boolean;
   includeZero?: boolean;
+  /** Eje hacia abajo: el valor más chico arriba (posiciones en una tabla). */
+  invert?: boolean;
   label: string;
 }) {
   const [tip, setTip] = useState<Tip | null>(null);
@@ -155,7 +158,7 @@ export function LineChart({
     includeZero,
   );
   const x = (i: number) => M.l + (labels.length > 1 ? (i / (labels.length - 1)) * PLOT_W : PLOT_W / 2);
-  const y = (v: number) => M.t + PLOT_H - ((v - lo) / (hi - lo)) * PLOT_H;
+  const y = (v: number) => M.t + (invert ? (v - lo) / (hi - lo) : 1 - (v - lo) / (hi - lo)) * PLOT_H;
   const onMove = (e: React.PointerEvent<SVGRectElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const px = ((e.clientX - rect.left) / rect.width) * PLOT_W;

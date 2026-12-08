@@ -86,10 +86,10 @@ s083,H,Días de descanso,Días desde el partido anterior,"3 o menos, 4 a 6, 7 o 
 s084,H,Después de copa o alargue,Partido anterior de copa o con alargue,,Resultado del partido siguiente,partidos,A,true,false,,ppg,possession_pct shots_total xg
 s085,H,Semanas con doble partido,Segundo partido en 4 días o menos,,Resultado del partido,fechas,A,true,false,,ppg,possession_pct shots_total xg
 s086,H,Día de la semana,Día del partido,lunes a domingo,Resultado del partido,fechas,A,true,false,,ppg,possession_pct shots_total xg
-s087,H,Franja horaria,Hora del partido en Buenos Aires,tarde o noche,Resultado del partido,horarios,A,true,false,,ppg,possession_pct shots_total xg
+s087,H,Franja horaria,Hora local del partido,tarde o noche,Resultado del partido,horarios,A,true,false,,ppg,possession_pct shots_total xg
 s088,H,Mes del año,Mes del partido,,Resultado del partido,fechas,A,true,false,,ppg,possession_pct shots_total xg
 s089,H,Comienzo y final del torneo,Primeras y últimas 5 fechas de la liga,,Resultado del partido,fechas,A,true,false,,ppg,possession_pct shots_total xg
-s090,H,Clásicos y grandes,"Superclásico, otros grandes y resto",,Resultado del partido,rivales,A,true,false,,ppg,possession_pct shots_total xg
+s090,H,Clásicos y grandes,"Clásico, otros grandes y resto",,Resultado del partido,rivales,A,true,false,,ppg,possession_pct shots_total xg
 s091,H,Rival por nivel (Elo),Cuartil del Elo del rival antes del partido,4 cuartiles,Resultado del partido,Elo propio,B,true,false,,ppg,possession_pct shots_total xg
 s092,H,Rival por puesto en la tabla,Puesto del rival en la Tabla Anual,tres tercios,Resultado del partido,"Tabla Anual (puesto final, no a la fecha)",A,true,true,,ppg,possession_pct shots_total xg
 s093,H,Rival que recibe pocos o muchos goles,Goles recibidos por partido del rival en la liga,tres tercios,Resultado del partido,promedios de la liga (StrikerAPI),A,true,false,,ppg,possession_pct shots_total xg

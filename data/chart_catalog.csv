@@ -1,7 +1,7 @@
 id,categoria,titulo_es,tipo,datos_requeridos,origen_ref,powerbi,excel,available,motivo
 g01,A,Forma del equipo,linea,resultados por partido,equipo:eq_resultados,sí,sí,true,
 g02,A,Puntos acumulados contra el promedio de la liga,linea,resultados y promedios de la liga,equipo:eq_tabla,sí,sí,true,
-g03,A,Evolución de la tabla,bump,posiciones fecha a fecha,equipo:eq_tabla,sí,sí,false,Solo hay la tabla final de cada torneo; no posiciones fecha a fecha
+g03,A,Evolución de la tabla,bump,resultados de toda la liga (posición fecha a fecha),equipo:eq_tabla,sí,sí,true,
 g04,A,Resultados de local y de visitante,barras_apiladas,resultados y localía,equipo:eq_local_visitante,sí,sí,true,
 g05,A,Rachas,franja,resultados por fecha,equipo:eq_forma,sí,alternativa,true,
 g06,A,Mapa de calor de marcadores,mapa_calor,goles a favor y en contra,equipo:eq_resultados,sí,sí,true,

@@ -127,7 +127,12 @@ describe('teamWindowValues', () => {
     expect(all.eq_min_22_26).toBe(0);
   });
 
-  it('sin planilla en todos los partidos de la ventana, nada de goleadores ni edades', () => {
+  it('con el 80 % de los partidos con planilla, se calcula con esos partidos', () => {
+    const most = teamWindowValues(MATCHES, { x: 2, annual: [], positions: {}, lines: lines.slice(0, 8) });
+    expect(most.todas?.eq_edad_once).toBeCloseTo((20 * 360 + 33 * 120) / 480);
+  });
+
+  it('con menos del 80 % de los partidos con planilla, nada de goleadores ni edades', () => {
     const partial = teamWindowValues(MATCHES, { x: 2, annual: [], positions: {}, lines: lines.slice(0, 2) });
     expect(partial.todas?.eq_herfindahl).toBeUndefined();
     expect(partial.todas?.eq_edad_once).toBeUndefined();

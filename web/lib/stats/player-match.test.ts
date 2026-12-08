@@ -4,10 +4,20 @@ import type { StatDef, TeamMatchRow } from './catalog';
 import {
   aggregatePlayers,
   clubLines,
+  competitionOptions,
+  findByName,
+  leagueLabel,
+  leagueSheetRows,
+  masterRows,
   matchStats,
   playerSeries,
+  potentialBeta,
+  profileLine,
+  sameName,
   windowLines,
   windowMetrics,
+  withPotential,
+  withSquad,
   zeroFill,
   type PlayerLine,
   type ProfileRow,
@@ -340,11 +350,260 @@ describe('cruces entre fuentes', () => {
   });
 
   it('un perfil que no cruza por nombre con la planilla no suma un jugador con la temporada entera', () => {
-    const otro: ProfileRow = { ...ROSSI, playerId: 99, name: 'Rossi A.' };
+    const otro: ProfileRow = { ...ROSSI, playerId: 99, name: 'Matheus Cunha' };
     const rows = aggregatePlayers(
       clubLines({ raw: [], sheets: FLAMENGO_SHEETS, profiles: [otro] }, byDate(FLAMENGO_MATCHES)),
       CATALOG,
     );
     expect(rows.some((r) => r.playerId === 99)).toBe(false);
+  });
+
+  it('cruza por inicial y apellido («Rossi A.», «A. García Basso») y se queda con el nombre completo', () => {
+    const abreviado: ProfileRow = { ...ROSSI, playerId: 99, name: 'Rossi A.' };
+    const rows = aggregatePlayers(
+      clubLines({ raw: [], sheets: FLAMENGO_SHEETS, profiles: [abreviado] }, byDate(FLAMENGO_MATCHES)),
+      CATALOG,
+    );
+    expect(rows.find((r) => r.playerId === 99)).toMatchObject({ matches: 2, minutes: 180 });
+    const garcia = clubLines(
+      {
+        raw: [],
+        sheets: [sheet({ date: '2026-01-28', name: 'a. garcia basso' })],
+        profiles: [{ ...ROSSI, playerId: 7, name: 'Agustín García Basso' }],
+      },
+      byDate(FLAMENGO_MATCHES),
+    );
+    expect(garcia[0]).toMatchObject({ playerId: 7, name: 'Agustín García Basso' });
+  });
+});
+
+describe('cruce de nombres', () => {
+  it('mismo jugador con tildes, abreviado o con el apellido primero', () => {
+    expect(sameName('Matías Viña', 'matias vina')).toBe(true);
+    expect(sameName('Plata G.', 'Gonzalo Plata')).toBe(true);
+    expect(sameName('J. Sánchez', 'Juan Manuel Sánchez')).toBe(true);
+    expect(sameName('J. Sánchez', 'Pedro Sánchez')).toBe(false);
+    expect(sameName('Juan Fernández', 'Julio Fernández')).toBe(false);
+  });
+
+  it('una planilla abreviada no se reparte entre dos del crudo con la misma inicial', () => {
+    const raw = (playerId: number, name: string): RawRow => ({
+      date: '2026-01-28',
+      competitionCode: 'bra-serie-a',
+      playerId,
+      name,
+      position: 'F',
+      raw: { minutes_played: 90 },
+    });
+    const lines = clubLines(
+      {
+        raw: [raw(1, 'Juan González'), raw(2, 'Jorge González')],
+        sheets: [sheet({ date: '2026-01-28', name: 'J. González', goals: 2 })],
+        profiles: [],
+      },
+      byDate(FLAMENGO_MATCHES),
+    );
+    expect(lines.map((l) => l.stats.goals ?? null)).toEqual([null, null]);
+  });
+
+  it('sin cruce si hay dos candidatos', () => {
+    const rows = [{ name: 'Juan González' }, { name: 'Julián González' }];
+    expect(findByName(rows, 'J. González', (r) => r.name)).toBeUndefined();
+    expect(findByName(rows, 'julian gonzalez', (r) => r.name)?.name).toBe('Julián González');
+  });
+});
+
+describe('con él en cancha (minutos de los goles)', () => {
+  // Flamengo 1-2 São Paulo: gol propio al 30', del rival al 50' y al 80'.
+  const side = { ...(FLAMENGO_MATCHES[0] as TeamMatchRow), minutesFor: [30], minutesAgainst: [50, 80] };
+
+  it('con entrada y salida de la planilla cuenta los goles entre las dos', () => {
+    const s = matchStats(
+      null,
+      sheet({ date: '2026-01-28', name: 'X', started: false, minutes: 30, minuteIn: 60, minuteOut: 90 }),
+      side,
+      false,
+    );
+    expect(s).toMatchObject({ team_goals_on: 0, team_goals_against_on: 1, goals_conceded: 1 });
+    expect(s.clean_sheets).toBeUndefined();
+  });
+
+  it('sin ellos estima: el titular desde el 0, el suplente hasta el final', () => {
+    const out = matchStats(null, sheet({ date: '2026-01-28', name: 'X', minutes: 56 }), side, false);
+    expect(out).toMatchObject({ team_goals_on: 1, team_goals_against_on: 1, subbed_off: 1, complete_matches: 0 });
+    const sub = matchStats(null, sheet({ date: '2026-01-28', name: 'Y', started: false, minutes: 34 }), side, false);
+    expect(sub).toMatchObject({ team_goals_on: 0, team_goals_against_on: 1 });
+  });
+
+  it('sin los minutos de los goles, solo el partido completo', () => {
+    const out = matchStats(
+      null,
+      sheet({ date: '2026-01-28', name: 'X', minutes: 56 }),
+      FLAMENGO_MATCHES[0] ?? null,
+      false,
+    );
+    expect(out.team_goals_on).toBeUndefined();
+  });
+
+  it('titular según la alineación del crudo cuando no hay planilla', () => {
+    const s = matchStats({ minutes_played: 20 }, null, null, false, false);
+    expect(s).toMatchObject({ starts: 0, benched: 1, sub_ins: 1, minutes_sub: 20 });
+    expect(matchStats({ minutes_played: 20 }, null, null, false).starts).toBeUndefined();
+  });
+});
+
+describe('NR, NR relativo, EWA y ELA (own_metrics.player_window_values)', () => {
+  const line = (id: string, date: string, minutes: number, gf: number, ga: number): PlayerLine => ({
+    playerId: id,
+    name: id,
+    position: 'Defensor',
+    age: null,
+    date,
+    competitionCode: 'bra-serie-a',
+    started: true,
+    stats: { minutes, appearances: 1, team_goals_on: gf, team_goals_against_on: ga },
+  });
+  const lines = [
+    line('titular', '2026-01-28', 90, 2, 0),
+    line('titular', '2026-02-04', 90, 1, 1),
+    line('suplente', '2026-01-28', 100, 0, 1),
+    line('otro', '2026-02-04', 300, 1, 1),
+  ];
+  const m = windowMetrics(lines, new Map(), { leagueGoals: 1.2, x: 1.35 });
+
+  it('NR = goles a favor menos en contra cada 90 con él en cancha', () => {
+    expect(m.titular?.nr).toBeCloseTo(1);
+  });
+
+  it('frente al reemplazo de su posición (90 minutos o más, hasta la mediana)', () => {
+    // Reemplazo del titular: suplente (100 ≤ mediana 200) → GF 0, GA 0,9 cada 90.
+    expect(m.titular?.nr_relativo).toBeCloseTo(1 - (0 - 0.9));
+    const p = (g: number) => g ** 1.35 / (g ** 1.35 + 1.2 ** 1.35);
+    expect(m.titular?.ewa).toBeCloseTo(2 * (p(1.5) - 0));
+    expect(m.titular?.ela).toBeCloseTo(2 * (p(0.5) - p(0.9)));
+  });
+
+  it('sin goles en cancha en la mitad de sus minutos, sin NR', () => {
+    const perfil: PlayerLine = { ...line('titular', '', 1000, 0, 0), date: null, stats: { minutes: 1000 } };
+    expect(windowMetrics([...lines, perfil], new Map()).titular?.nr).toBeUndefined();
+  });
+});
+
+describe('filtros y plantel', () => {
+  const ligaPartida = (date: string, stage: string): TeamMatchRow => ({
+    ...(FLAMENGO_MATCHES[0] as TeamMatchRow),
+    date,
+    competitionCode: `bra-serie-a-${stage}`,
+    competitionName: `Série A: Torneo ${stage}`,
+  });
+
+  it('una competición por torneo, las que el club jugó sin planilla y la liga primero', () => {
+    const matches = [
+      ligaPartida('2026-01-28', 'apertura'),
+      ligaPartida('2026-02-04', 'clausura'),
+      {
+        ...(FLAMENGO_MATCHES[0] as TeamMatchRow),
+        date: '2026-03-01',
+        competitionCode: 'csa-copa-libertadores',
+        competitionName: 'Copa Libertadores',
+      },
+    ];
+    const lines = clubLines({ raw: [], sheets: FLAMENGO_SHEETS, profiles: [] }, byDate(matches));
+    expect(lines[0]?.stage).toBe('bra-serie-a-apertura');
+    expect(competitionOptions(lines, matches, 'bra-serie-a', {})).toEqual([
+      { code: 'bra-serie-a-apertura', name: 'Série A: Torneo apertura', matches: 1, withPlayers: true },
+      { code: 'bra-serie-a-clausura', name: 'Série A: Torneo clausura', matches: 1, withPlayers: true },
+      { code: 'csa-copa-libertadores', name: 'Copa Libertadores', matches: 1, withPlayers: false },
+    ]);
+    expect(windowLines(lines, matches, 'bra-serie-a-clausura').map((l) => l.date)).toEqual([
+      '2026-02-04',
+      '2026-02-04',
+    ]);
+  });
+
+  it('dorsal, altura y nacionalidad del plantel publicado, sin pisar lo que ya trae la fila', () => {
+    const rows = aggregatePlayers(clubLines({ raw: [], sheets: FLAMENGO_SHEETS, profiles: [] }, new Map()), CATALOG);
+    const squad = [
+      { name: 'Plata G.', shirt: 19, position: 'Delantero', age: 30, heightCm: 178, nationality: 'Ecuador' },
+    ];
+    const plata = withSquad(rows, squad).find((r) => r.name === 'Gonzalo Plata');
+    expect(plata).toMatchObject({ shirtNumber: 19, heightCm: 178, nationality: 'Ecuador', age: 26 });
+  });
+
+  it('la liga desde las planillas de todos sus clubes cuando no publica perfiles', () => {
+    const sheets = [
+      { ...sheet({ date: '2026-01-28', name: 'Pedro', goals: 2 }), team: 'Flamengo' },
+      { ...sheet({ date: '2026-01-28', name: 'Pedro', goals: 1 }), team: 'Palmeiras' },
+    ];
+    const rows = leagueSheetRows(sheets, CATALOG, (t) => t === 'Flamengo');
+    expect(rows.map((r) => [r.team, r.own, r.stats.goles])).toEqual([
+      ['Flamengo', true, 2],
+      ['Palmeiras', false, 1],
+    ]);
+  });
+
+  it('con una copa solo de perfil, las rachas siguen y el % de minutos no', () => {
+    const copa: ProfileRow = { ...ROSSI, competitionCode: 'csa-copa-libertadores', minutes: 900, matches: 10 };
+    const lines = clubLines({ raw: [], sheets: FLAMENGO_SHEETS, profiles: [copa] }, byDate(FLAMENGO_MATCHES));
+    const catalog = [...CATALOG, stat('pct_minutos', 'especial', 'pct_minutos', 'ventana')];
+    const rossi = masterRows(lines, FLAMENGO_MATCHES, catalog, 'todas').find((r) => r.playerId === 47);
+    expect(rossi?.stats.racha_goles).toBe(0);
+    expect(rossi?.stats.pct_minutos).toBeUndefined();
+  });
+});
+
+describe('Potencial β de respaldo', () => {
+  // Valores de pipeline/projection.py: potencial_beta(shrink(índice, minutos), mejoría, edad, arquero).
+  it('replica la fórmula del pipeline', () => {
+    expect(potentialBeta(70, 900, 5, 22, false)).toBeCloseTo(63.5, 6);
+    expect(potentialBeta(40, 300, null, 32, true)).toBeCloseTo(45.625, 6);
+    expect(potentialBeta(40, 300, null, 32, false)).toBeCloseTo(42.625, 6);
+  });
+
+  it('solo completa el que tiene índice y edad, sin pisar el publicado', () => {
+    const base = {
+      shortName: null,
+      position: 'Mediocampista',
+      shirtNumber: null,
+      heightCm: null,
+      weightKg: null,
+      foot: null,
+      nationality: null,
+      matches: 10,
+      minutes: 900,
+    };
+    const [a, b, c] = withPotential([
+      { ...base, playerId: 1, name: 'A', age: 22, stats: { rendimiento_indice: 70, mejoria_beta: 5 } },
+      { ...base, playerId: 2, name: 'B', age: null, stats: { rendimiento_indice: 70 } },
+      { ...base, playerId: 3, name: 'C', age: 22, stats: { rendimiento_indice: 70, potencial_beta: 80 } },
+    ]);
+    expect(a?.stats.potencial_beta).toBeCloseTo(63.5, 6);
+    expect(b?.stats.potencial_beta).toBeUndefined();
+    expect(c?.stats.potencial_beta).toBe(80);
+  });
+});
+
+describe('profileLine', () => {
+  it('pasa los cada 90 a totales y deja la nota como promedio', () => {
+    const line = profileLine({
+      competitionCode: 'liga',
+      playerId: 'x',
+      name: 'X',
+      team: 'T',
+      position: 'Delantero',
+      minutes: 900,
+      matches: 10,
+      per90: { goals: 0.5, rating: 7.1 },
+    });
+    expect(line.stats.goals).toBe(5);
+    expect(line.stats.rating).toBe(7.1);
+  });
+});
+
+describe('leagueLabel', () => {
+  it('la liga con su artículo, o «su liga» sin nombre', () => {
+    expect(leagueLabel('Primera División')).toBe('la Primera División');
+    expect(leagueLabel('Torneo Federal A')).toBe('el Torneo Federal A');
+    expect(leagueLabel(null)).toBe('su liga');
   });
 });

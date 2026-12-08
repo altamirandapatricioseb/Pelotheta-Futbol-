@@ -8,8 +8,8 @@ import type { AlternativeRow, AlternativeSection, ModelRun, StyleRow } from '@/l
 import type { PlayerFact } from '@/lib/models/styles';
 import type { Id } from '@/lib/team-cookie';
 
-import { optionHref } from './alternative-detail';
-import { dec2, eur, num, pct, Section, shortLabels, Tiles, WaitingData } from './common';
+import { optionHref, sourceOf } from './alternative-detail';
+import { dec2, eur, num, pct, Section, shortLabels, Tiles } from './common';
 import { SortableTable } from './sortable-table';
 
 interface Props {
@@ -22,7 +22,6 @@ interface Props {
   facts?: Record<string, PlayerFact>;
 }
 
-const SOURCE = 'Pipeline Pelotheta (estadísticas del sistema cada 90 minutos; valores: transfermarkt-datasets)';
 const SLOTS: Slot[] = [1, 2, 4, 5, 6, 7];
 
 const SECTIONS: { id: AlternativeSection; title: string; intro: string; empty: string }[] = [
@@ -50,16 +49,16 @@ const SECTIONS: { id: AlternativeSection; title: string; intro: string; empty: s
 export function AlternativesView({ team, run, styles, alternatives, initialPlayer, facts = {} }: Props) {
   const sorted = [...styles].sort((a, b) => a.name.localeCompare(b.name, 'es'));
   const [playerId, setPlayerId] = useState<Id>(initialPlayer ?? sorted[0]?.playerId ?? 0);
-  if (!run || run.status !== 'ok' || styles.length === 0) {
-    return (
-      <WaitingData
-        title="Las alternativas esperan más jugadores"
-        message={run?.message ?? 'Todavía no corrió el pipeline con el paso de modelos.'}
-      />
-    );
-  }
-  const updated = run.trainedAt;
-  const features = (Array.isArray(run.params.features) ? run.params.features : []) as { id: string; label: string }[];
+  // Sin modelo o sin jugadores, la misma interfaz con cada tarjeta vacía y el motivo (nunca se oculta).
+  const waiting =
+    !run || run.status !== 'ok' || styles.length === 0
+      ? (run?.message ?? 'Todavía no corrió el pipeline con el paso de modelos.')
+      : null;
+  const SOURCE = sourceOf(run);
+  const updated = run?.trainedAt ?? null;
+  const metrics = run?.metrics ?? {};
+  const params = run?.params ?? {};
+  const features = (Array.isArray(params.features) ? params.features : []) as { id: string; label: string }[];
   const byId = new Map(styles.map((s) => [String(s.playerId), s]));
   const short = shortLabels(features.map((f) => f.label));
   const labels = [...new Set(styles.map((s) => s.label))];
@@ -72,11 +71,11 @@ export function AlternativesView({ team, run, styles, alternatives, initialPlaye
   const best = [...mine].sort((a, b) => b.similarity - a.similarity)[0];
   const bySection = (id: AlternativeSection) =>
     mine.filter((a) => a.section === id).sort((a, b) => b.similarity - a.similarity || a.rank - b.rank);
-  const curve = (Array.isArray(run.metrics.k_curve) ? run.metrics.k_curve : []) as { k: number; silhouette: number }[];
-  const corr = (Array.isArray(run.metrics.correlation) ? run.metrics.correlation : []) as number[][];
-  const share = (Array.isArray(run.metrics.pca_share) ? run.metrics.pca_share : []) as number[];
-  const others = num(run.params.others_with_stats) ?? 0;
-  const othersTotal = num(run.params.others_total) ?? 0;
+  const curve = (Array.isArray(metrics.k_curve) ? metrics.k_curve : []) as { k: number; silhouette: number }[];
+  const corr = (Array.isArray(metrics.correlation) ? metrics.correlation : []) as number[][];
+  const share = (Array.isArray(metrics.pca_share) ? metrics.pca_share : []) as number[];
+  const others = num(params.others_with_stats) ?? 0;
+  const othersTotal = num(params.others_total) ?? 0;
 
   return (
     <div className="grid gap-10">
@@ -85,10 +84,12 @@ export function AlternativesView({ team, run, styles, alternatives, initialPlaye
         title="Elegí un jugador"
         intro={`Las alternativas se ordenan de la más parecida a la menos. Parecido: cercanía en ${nStats} estadísticas cada 90 minutos, llevadas a la misma escala para que pesen igual.`}
       >
+        {waiting ? <p className="text-sm text-muted">{waiting}</p> : null}
         <label className="flex items-center gap-2 text-sm font-semibold">
           Jugador de {team}
           <select
             className="select"
+            disabled={sorted.length === 0}
             value={target ? String(target.playerId) : undefined}
             onChange={(e) => {
               setPlayerId(byId.get(e.target.value)?.playerId ?? e.target.value);
@@ -102,35 +103,33 @@ export function AlternativesView({ team, run, styles, alternatives, initialPlaye
             ))}
           </select>
         </label>
-        {target ? (
-          <Tiles
-            items={[
-              {
-                label: 'Perfil',
-                value: target.label,
-                hint: target.position ?? 'Posición n/d',
-                help: 'Grupo de K-means: jugadores que se parecen entre sí; el nombre sale de sus dos rasgos más fuertes.',
-              },
-              {
-                label: 'Valor de mercado',
-                value: eur(fact?.value ?? null),
-                hint: `${String(fact?.age ?? 'n/d')} años · ${String(fact?.minutes ?? 'n/d')} minutos`,
-              },
-              {
-                label: 'Más parecido',
-                value: best ? `${dec2(best.similarity)} %` : 'n/d',
-                hint: best ? best.members.map((m) => m.name).join(' + ') : undefined,
-                help: 'La alternativa más parecida entre todas las secciones. Tocala abajo para ver la comparación completa.',
-              },
-              {
-                label: 'Opciones',
-                value: String(mine.length),
-                hint: `${String(bySection('externo').length)} de afuera · ${String(bySection('dupla').length)} duplas · ${String(bySection('club').length)} del plantel`,
-                help: `Jugadores de otros clubes con estadísticas para comparar: ${String(others)} de ${String(othersTotal)} cargados con nombre y valor. Las listas de afuera se llenan cuando haya más.`,
-              },
-            ]}
-          />
-        ) : null}
+        <Tiles
+          items={[
+            {
+              label: 'Perfil',
+              value: target?.label ?? 'n/d',
+              hint: target?.position ?? 'Posición n/d',
+              help: 'Grupo de K-means: jugadores que se parecen entre sí; el nombre sale de sus dos rasgos más fuertes.',
+            },
+            {
+              label: 'Valor de mercado',
+              value: eur(fact?.value ?? null),
+              hint: `${String(fact?.age ?? 'n/d')} años · ${String(fact?.minutes ?? 'n/d')} minutos`,
+            },
+            {
+              label: 'Más parecido',
+              value: best ? `${dec2(best.similarity)} %` : 'n/d',
+              hint: best ? best.members.map((m) => m.name).join(' + ') : undefined,
+              help: 'La alternativa más parecida entre todas las secciones. Tocala abajo para ver la comparación completa.',
+            },
+            {
+              label: 'Opciones',
+              value: String(mine.length),
+              hint: `${String(bySection('externo').length)} de afuera · ${String(bySection('dupla').length)} duplas · ${String(bySection('club').length)} del plantel`,
+              help: `Jugadores de otros clubes con estadísticas para comparar: ${String(others)} de ${String(othersTotal)} cargados con nombre y valor. Las listas de afuera se llenan cuando haya más.`,
+            },
+          ]}
+        />
       </Section>
 
       {SECTIONS.map((sec) => {
@@ -138,7 +137,7 @@ export function AlternativesView({ team, run, styles, alternatives, initialPlaye
         return (
           <Section key={sec.id} id={`alt-${sec.id}`} title={sec.title} intro={sec.intro}>
             {rows.length === 0 ? (
-              <p className="text-muted">{sec.empty}</p>
+              <p className="text-muted">{waiting ?? sec.empty}</p>
             ) : (
               <SortableTable
                 caption={`${sec.title}: alternativas para ${target?.name ?? ''}, de la más parecida a la menos`}
@@ -215,13 +214,13 @@ export function AlternativesView({ team, run, styles, alternatives, initialPlaye
           items={[
             {
               label: 'Perfiles (k)',
-              value: String(num(run.metrics.k) ?? 'n/d'),
+              value: String(num(metrics.k) ?? 'n/d'),
               hint: 'Elegido por la silueta más alta',
             },
-            { label: 'Silueta', value: dec2(num(run.metrics.silhouette)), hint: '−1 a 1: qué tan separados' },
+            { label: 'Silueta', value: dec2(num(metrics.silhouette)), hint: '−1 a 1: qué tan separados' },
             {
               label: 'Varianza en el mapa',
-              value: pct((share[0] ?? 0) + (share[1] ?? 0)),
+              value: share.length ? pct((share[0] ?? 0) + (share[1] ?? 0)) : 'n/d',
               hint: 'Dos componentes principales',
             },
           ]}
@@ -233,6 +232,7 @@ export function AlternativesView({ team, run, styles, alternatives, initialPlaye
             title="Plantel por perfil de juego"
             source={SOURCE}
             updated={updated}
+            empty={waiting ?? undefined}
             table={{
               head: ['Jugador', 'Perfil', 'Componente 1', 'Componente 2'],
               rows: sorted.map((s) => [s.name, s.label, s.pc1, s.pc2]),
@@ -257,12 +257,13 @@ export function AlternativesView({ team, run, styles, alternatives, initialPlaye
             title="¿Cuántos perfiles? Silueta según k"
             source={SOURCE}
             updated={updated}
+            empty={waiting ?? (curve.length ? undefined : 'Sin la curva de silueta para esta liga.')}
             table={{ head: ['k', 'Silueta'], rows: curve.map((c) => [c.k, c.silhouette]) }}
           >
             <BarChart
               labels={curve.map((c) => `k = ${String(c.k)}`)}
               series={[{ id: 'sil', label: 'Silueta', slot: 1, values: curve.map((c) => c.silhouette) }]}
-              highlight={curve.findIndex((c) => c.k === num(run.metrics.k))}
+              highlight={curve.findIndex((c) => c.k === num(metrics.k))}
               label="Silueta media para cada cantidad de grupos"
             />
           </ChartCard>
@@ -273,6 +274,7 @@ export function AlternativesView({ team, run, styles, alternatives, initialPlaye
             source={SOURCE}
             updated={updated}
             coverage="Cerca de 1 suben juntas; cerca de −1, una sube cuando la otra baja"
+            empty={waiting ?? (corr.length ? undefined : 'Sin la matriz de correlación para esta liga.')}
             table={{
               head: ['', ...features.map((f) => f.label)],
               rows: features.map((f, i) => [f.label, ...(corr[i] ?? [])]),

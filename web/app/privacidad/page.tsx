@@ -8,17 +8,20 @@ export default function Page() {
       <section className="grid gap-2">
         <h2 className="text-xl font-bold">Qué datos se publican y para qué</h2>
         <p>
-          Pelotheta Θ es un proyecto de portfolio sin fines comerciales que analiza el rendimiento de Boca Juniors.
-          Publica estadísticas deportivas de partidos y, de cada jugador del plantel, los datos que usa alguna
-          estadística: nombre, posición, número, edad, altura, peso, pie hábil y nacionalidad. La edad se calcula y la
-          fecha de nacimiento no se muestra.
+          Pelotheta Θ es un proyecto de portfolio sin fines comerciales que analiza el rendimiento de los clubes de la
+          Conmebol: el que elegís en el selector y los de su liga. Publica estadísticas deportivas de partidos y, de
+          cada jugador de un plantel, los datos que usa alguna estadística: nombre, posición, número, edad, altura,
+          peso, pie hábil y nacionalidad. La edad se calcula y la fecha de nacimiento no se muestra.
         </p>
       </section>
       <section className="grid gap-2">
         <h2 className="text-xl font-bold">De dónde salen</h2>
         <p>
-          De fuentes públicas de resultados y estadísticas de fútbol (datos de partidos de Promiedos, con estadísticas
-          de Opta). Cada dato conserva su fuente.
+          De fuentes públicas de resultados y estadísticas de fútbol: Promiedos (con estadísticas de Opta), Wikipedia
+          (CC BY-SA 4.0) y Comunidad FUTVE para las ligas que Promiedos no cubre, Bzzoiro, ScoutingStats, StrikerAPI y
+          StatsHub para estadísticas por jugador, transfermarkt-datasets (CC0) para valores de mercado y Open-Meteo (CC
+          BY 4.0) para el clima. Cada dato conserva su fuente, y lo que una fuente no permite redistribuir no se publica
+          en el archivo abierto.
         </p>
       </section>
       <section className="grid gap-2">

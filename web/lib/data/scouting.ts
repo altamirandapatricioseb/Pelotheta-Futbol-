@@ -4,6 +4,7 @@ import { getLeaguePool, getMarketValues, type ValueRow } from '@/lib/data/models
 import { type DataResult, getPlayerMaster } from '@/lib/data/players';
 import { type MarketPlayer, type Need, type SquadPlayer, teamNeeds } from '@/lib/models/scouting';
 import type { SelectedTeam } from '@/lib/selected-team';
+import { findByName } from '@/lib/stats/player-match';
 
 const plain = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
@@ -24,10 +25,10 @@ export async function loadScouting(team: SelectedTeam): Promise<DataResult<Scout
   if (!values.ok) return values;
   if (!pool.ok) return pool;
   const byId = new Map(values.data.rows.map((r) => [String(r.playerId), r]));
-  // Fuera de Boca el plantel y los valores pueden venir de fuentes con ids distintos: se cruzan por nombre.
-  const byName = new Map(values.data.rows.map((r) => [plain(r.name), r]));
+  // Fuera de Boca el plantel y los valores pueden venir de fuentes con ids distintos: se cruzan por nombre
+  // (igual o el mismo escrito de otra forma: «A. García Basso» y «Agustín García Basso»).
   const valueOf = (id: SquadPlayer['id'], name: string): ValueRow | undefined =>
-    byId.get(String(id)) ?? (team.isBoca ? undefined : byName.get(plain(name)));
+    byId.get(String(id)) ?? (team.isBoca ? undefined : findByName(values.data.rows, name, (r) => r.name));
   const squad: SquadPlayer[] = master.data.map((p) => {
     const v = valueOf(p.playerId, p.name);
     return {

@@ -7,10 +7,11 @@ import { z } from 'zod';
 import { ExcelDownloads } from '@/components/excel-downloads';
 import { PlayerMasterView } from '@/components/players/player-master';
 import { getCatalog, getStatSets } from '@/lib/data/catalog';
-import { getCompetitions, getPlayerMaster } from '@/lib/data/players';
+import { getClubPlayerData, getCompetitions, getLeagueName, getPlayerMaster } from '@/lib/data/players';
 import { ErrorNotice } from '@/components/error-notice';
 import { getSelectedTeam } from '@/lib/selected-team';
 import { SEASON } from '@/lib/season';
+import { leagueLabel } from '@/lib/stats/player-match';
 import { ID_RE, toId } from '@/lib/team-cookie';
 
 export const metadata: Metadata = {
@@ -50,15 +51,26 @@ export default async function JugadoresPage({ searchParams }: PageProps) {
     estadistica: raw.estadistica,
     conjunto: raw.conjunto,
   });
-  const [players, competitions, catalog, sets] = await Promise.all([
+  const [players, competitions, catalog, sets, club, leagueName] = await Promise.all([
     getPlayerMaster(team, params.comp),
     getCompetitions(team),
     getCatalog('player'),
     getStatSets('player'),
+    team.isBoca ? null : getClubPlayerData(team).catch(() => null),
+    getLeagueName(team),
   ]);
   const options = competitions.ok ? competitions.data : [];
-  const activeName = options.find((c) => c.code === params.comp)?.name ?? 'Todas las competiciones';
+  const active = options.find((c) => c.code === params.comp);
+  const activeName = active?.name ?? 'Todas las competiciones';
   const failed = [players, catalog, sets].flatMap((r) => (r.ok ? [] : [r]))[0];
+  // Fuera de Boca, la «Fuente» de la tabla es la de las filas del club.
+  const sources = club?.sources.length ? club.sources.join(', ') : null;
+  const empty =
+    !team.isBoca && !sources
+      ? `Ninguna fuente abierta publica datos por jugador de ${leagueLabel(leagueName)} ni de sus copas.`
+      : active && !active.withPlayers
+        ? `${team.name} jugó ${activeName}, pero ninguna fuente abierta publica sus datos por jugador.`
+        : 'Todavía no hay partidos cargados para esta competición. Se completan con la próxima actualización.';
 
   return (
     <div className="grid gap-6">
@@ -98,11 +110,10 @@ export default async function JugadoresPage({ searchParams }: PageProps) {
           initialPlayerId={params.jugador ?? null}
           initialStat={params.estadistica ?? null}
           initialSet={params.conjunto ?? null}
+          sources={sources}
         />
       ) : (
-        <p className="under-construction text-muted">
-          Todavía no hay partidos cargados para esta competición. Se completan con la próxima actualización.
-        </p>
+        <p className="under-construction text-muted">{empty}</p>
       )}
       {players.ok ? <StatsLab analyses={squadAnalyses(players.data)} /> : null}
     </div>

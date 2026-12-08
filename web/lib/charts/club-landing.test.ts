@@ -3,7 +3,21 @@ import { describe, expect, it } from 'vitest';
 import type { TeamMatchRow } from '@/lib/stats/catalog';
 import type { StandingLike } from '@/lib/stats/standings';
 
-import { leadersFrom, leaguePpg, playerMatchesFrom, refereeRows, scorersFrom, situationCards } from './club-landing';
+import {
+  formationsFrom,
+  leadersFrom,
+  leaguePpg,
+  metricSeriesFrom,
+  momentumFrom,
+  playerMatchesFrom,
+  projectionDetailFrom,
+  refereeRows,
+  scorersFrom,
+  seasonPoints,
+  shotsFrom,
+  situationCards,
+  tableEvolution,
+} from './club-landing';
 
 // Filas reales del archivo abierto (temporada 2026), recortadas a las columnas que se usan.
 const match = (id: string, date: string, opponent: string, home: boolean, gf: number, ga: number): TeamMatchRow => ({
@@ -192,5 +206,125 @@ describe('situationCards', () => {
       s132: [{ param: 'Flamengo marca primero', order: 1, n: 4, w: 2, d: 1, l: 1, ppg: 1.75 }],
       s006: [{ param: '+1', order: 1, n: 1, w: 0, d: 1, l: 0, ppg: 1 }],
     });
+  });
+});
+
+const isFla = (t: string) => t === 'Flamengo';
+const game = (
+  date: string,
+  stage: string,
+  home: string,
+  away: string,
+  hg: number,
+  ag: number,
+  source = 'promiedos',
+) => ({
+  match_date: date,
+  stage,
+  home_team: home,
+  away_team: away,
+  home_goals: hg,
+  away_goals: ag,
+  source,
+});
+
+describe('tableEvolution', () => {
+  it('rankea por puntos, diferencia y goles al cerrar cada fecha del club, solo en su torneo', () => {
+    const rows = [
+      // Apertura: no cuenta, el último partido del club es del Clausura.
+      game('2026-02-01', 'Apertura, Fecha 1', 'Flamengo', 'Bahia', 5, 0),
+      game('2026-07-01', 'Clausura, Fecha 1', 'Flamengo', 'Bahia', 1, 0),
+      game('2026-07-01', 'Clausura, Fecha 1', 'Palmeiras', 'Santos', 3, 0),
+      game('2026-07-08', 'Clausura, Fecha 2', 'Santos', 'Flamengo', 2, 2),
+      game('2026-07-08', 'Clausura, Fecha 2', 'Bahia', 'Palmeiras', 0, 0),
+      // Otra fuente con el mismo partido y otra grafía: no duplica ni suma un club.
+      game('2026-07-08', 'Clausura, Fecha 2', 'Santos FC', 'Flamengo', 2, 2, 'otra'),
+    ];
+    expect(tableEvolution(rows, isFla)).toEqual([
+      { date: '2026-07-01', position: 2, teams: 4 },
+      { date: '2026-07-08', position: 2, teams: 4 },
+    ]);
+  });
+
+  it('sin torneo en la etapa usa toda la temporada y sin partidos del club queda vacío', () => {
+    const rows = [
+      game('2026-05-30', 'Fecha 1', 'Flamengo', 'Coritiba', 3, 0),
+      game('2026-05-30', 'Fecha 1', 'A', 'B', 1, 0),
+    ];
+    expect(tableEvolution(rows, isFla)).toEqual([{ date: '2026-05-30', position: 1, teams: 4 }]);
+    expect(tableEvolution(rows, () => false)).toEqual([]);
+  });
+});
+
+describe('seasonPoints', () => {
+  it('un partido por fecha aunque lo traigan dos fuentes, ordenado', () => {
+    const rows = [
+      game('2025-03-02', 'Fecha 2', 'Bahia', 'Flamengo', 1, 1),
+      game('2025-02-20', 'Fecha 1', 'Flamengo', 'Santos', 0, 1),
+      game('2025-02-20', 'Fecha 1', 'Flamengo', 'Santos', 0, 1, 'otra'),
+    ];
+    expect(seasonPoints(rows, isFla)).toEqual([
+      { date: '2025-02-20', points: 0 },
+      { date: '2025-03-02', points: 1 },
+    ]);
+  });
+});
+
+describe('projectionDetailFrom', () => {
+  it('lee el detalle como objeto o como texto JSON y descarta lo que no es número', () => {
+    expect(
+      projectionDetailFrom([
+        { player_id: '7', stat_id: 'rendimiento_indice', detail: '{"componentes": {"A": 60, "C": "x"}}' },
+        { player_id: '7', stat_id: 'potencial_beta', detail: { partes: { nivel: 30, tendencia: 5, edad: 9 } } },
+        { player_id: '8', stat_id: 'potencial_beta', detail: 'no es json' },
+      ]),
+    ).toEqual({ '7': { components: { A: 60 }, parts: { nivel: 30, tendencia: 5, edad: 9 } } });
+  });
+});
+
+describe('tablas por partido del archivo', () => {
+  const fx = { home_team: 'Flamengo', away_team: 'São Paulo' };
+  it('momentum desde el club: de visitante cambia el signo; cruza un día de diferencia (UTC)', () => {
+    const rows = [
+      { match_date: '2026-07-27', home_team: 'Chapecoense', away_team: 'Flamengo', minute: 1, value: 40 },
+      { match_date: '2026-07-26', ...fx, minute: 1, value: 20 },
+      { match_date: '2026-07-26', home_team: 'A', away_team: 'B', minute: 1, value: 99 },
+    ];
+    expect(momentumFrom(rows, FLAMENGO, isFla)).toEqual([{ minute: 1, value: -10 }]);
+  });
+
+  it('remates con las coordenadas del mapa (distancia al arco en medias canchas, ancho de 0 a 1)', () => {
+    const shot = { match_date: '2026-07-26', ...fx, player_name: 'Pedro', minute: 10, xg: 0.3, outcome: 'gol' };
+    const out = shotsFrom(
+      [
+        { ...shot, team: 'Flamengo', x: 90, y: 50 },
+        { ...shot, team: 'São Paulo', x: 75, y: 20 },
+        { ...shot, team: 'Flamengo', x: null, y: 50 },
+      ],
+      FLAMENGO,
+      isFla,
+    );
+    expect(out.map((s) => [s.matchId, s.own, s.x, s.y])).toEqual([
+      ['egdchfg', true, 0.2, 0.5],
+      ['egdchfg', false, 0.5, 0.2],
+    ]);
+  });
+
+  it('formaciones propias y del rival según la localía', () => {
+    expect(
+      formationsFrom(
+        [
+          { ext_id: 'egdchfh', home_formation: '4-4-2', away_formation: '4-3-3' },
+          { ext_id: 'egdchha', home_formation: null, away_formation: null },
+        ],
+        FLAMENGO,
+      ),
+    ).toEqual({ egdchfh: { own: '4-3-3', rival: '4-4-2' } });
+  });
+
+  it('serie de métricas por partido del club', () => {
+    expect(
+      metricSeriesFrom([{ player_id: '7', match_date: '2026-05-30', stat_id: 'mejoria_alpha', value: 3 }], FLAMENGO),
+    ).toEqual({ '7': { egdchha: { mejoria_alpha: 3 } } });
   });
 });

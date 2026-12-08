@@ -1,6 +1,13 @@
 import 'server-only';
 
-import { leagueClubRows, lineLikes, loadClub, loadStandings, type ClubArchive } from '@/lib/data/archive/team';
+import {
+  leagueClubRows,
+  leagueTeamRows,
+  lineLikes,
+  loadClub,
+  loadStandings,
+  type ClubArchive,
+} from '@/lib/data/archive/team';
 import { numericStats } from '@/lib/data/catalog';
 import type { DataResult } from '@/lib/data/players';
 import type { TeamMatchRow } from '@/lib/stats/catalog';
@@ -103,8 +110,8 @@ export async function getTeamWindowValues(
 }
 
 /**
- * Promedios por partido de los clubes de la liga del equipo, para compararlo (9.5). Boca: los 30 de la
- * Liga Profesional en StrikerAPI; el resto, armados con los partidos de su liga del archivo abierto.
+ * Promedios por partido de los clubes de la liga del equipo, para compararlo (9.5). Boca: los clubes de su
+ * liga en StrikerAPI; el resto, armados con los partidos de su liga del archivo abierto.
  */
 export async function getLeagueClubs(team: SelectedTeam, season = SEASON): Promise<DataResult<ClubRow[]>> {
   if (!team.isBoca) return fromArchive(team, [], (club) => leagueClubRows(club, team.name));
@@ -125,6 +132,17 @@ export async function getLeagueClubs(team: SelectedTeam, season = SEASON): Promi
   } catch (cause) {
     return fail(cause);
   }
+}
+
+/**
+ * Partidos de liga de cada club de la liga del equipo (fuera de Boca), para el promedio y el percentil de
+ * cualquier estadística en la desglosada. Boca compara con StrikerAPI (`getLeagueClubs`): acá, [].
+ */
+export async function getLeagueTeamRows(
+  team: SelectedTeam,
+): Promise<DataResult<{ team: string; rows: { stats: Record<string, number> }[] }[]>> {
+  if (team.isBoca) return { ok: true, data: [] };
+  return fromArchive(team, [], (club) => leagueTeamRows(club, team.name));
 }
 
 /**

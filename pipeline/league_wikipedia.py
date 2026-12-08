@@ -47,8 +47,8 @@ EN_TABLES = {
 }
 ERRORS = (FetchError, RetryableFetchError, ValueError)
 # Hora de cada país (ninguno cambia la hora en verano) y su código ISO para ubicar la ciudad.
-UTC_OFFSETS = {"bol": -4, "ecu": -5, "per": -5, "ven": -4, "bra": -3}
-ISO = {"bol": "BO", "ecu": "EC", "per": "PE", "ven": "VE", "bra": "BR"}
+UTC_OFFSETS = {"bol": -4, "ecu": -5, "per": -5, "ven": -4, "bra": -3, "col": -5}
+ISO = {"bol": "BO", "ecu": "EC", "per": "PE", "ven": "VE", "bra": "BR", "col": "CO"}
 
 
 def _key(name: str) -> str:
@@ -250,16 +250,22 @@ def collect(
     season_year: int,
     weather: om.OpenMeteoClient | None = None,
     today: date | None = None,
+    titles: list[tuple[str | None, str]] | None = None,
+    min_games: int = 0,
 ) -> dict[str, list[dict[str, Any]]]:
+    """`titles` reemplaza a los artículos de `LEAGUES` (temporadas pasadas con otro nombre); un artículo
+    que no existe o del que salen menos de `min_games` partidos (leído a medias) no se usa."""
     games: list[wl.WikiGame] = []
     phases: list[str | None] = []
     fixtures: list[wl.WikiFixture] = []
     clubs: dict[str, dict[str, Any]] = {}
     leaders: list[tuple[str, int, str, str, int]] = []
-    for phase, title in LEAGUES[league_uid]:
+    for phase, title in titles or LEAGUES[league_uid]:
         path = title.format(year=season_year).replace(" ", "_")
         text = client.get(f"{wl.BASE_URL}/wiki/{quote(path)}?action=raw", use_cache=False).text()
         found = wl.parse_games(text, season_year)
+        if len(found) < min_games:
+            continue
         games += found
         phases += [phase] * len(found)
         fixtures += wl.parse_fixtures(text, season_year, today or date.today())

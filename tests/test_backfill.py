@@ -67,7 +67,8 @@ ARG_CSV = (
 )
 
 
-def test_futbol_argentino_takes_only_whole_wikipedia_rows_of_its_league() -> None:
+def test_futbol_argentino_takes_only_whole_wikipedia_rows_of_its_league(monkeypatch) -> None:
+    monkeypatch.setattr(fa, "MAX_MISSING", 0.5)  # la fila de RSSSF es 1 de 3 de la liga
     ((phase, g),) = fa.parse(ARG_CSV, "arg-liga-profesional-argentina")  # sin RSSSF ni suspendidos
     assert (
         phase == "Apertura · Zona A" and g.round == 3 and g.venue == "La Bombonera" and g.kickoff == "19:00"
@@ -76,6 +77,50 @@ def test_futbol_argentino_takes_only_whole_wikipedia_rows_of_its_league() -> Non
     assert phase == "Primera Nacional · Octavos" and g.round is None
     assert len(fa.parse(ARG_CSV, "arg-primera-b")) == 1
     assert fa.league_of("Primera B Nacional") is None and fa.league_of("Primera B") == "arg-primera-b"
+    assert fa.league_of("Torneo Argentino A - Zona 1") == "arg-federal-a"
+
+
+def test_futbol_argentino_drops_a_season_that_misses_rows() -> None:
+    assert fa.parse(ARG_CSV, "arg-liga-profesional-argentina") == []  # 1 de 3 filas sin Wikipedia
+
+
+COPA = """# Matches    3
+
+▪ Round 1
+  Tue Jan 22 2019
+    21:30  Delfín SC (ECU)         v Club Nacional (PAR)      3-0 (2-0)
+
+▪ Gruppe 2
+  Tue Mar 5
+           Flamengo (BRA)          v San José (BOL)           6-1
+
+▪ Round of 16
+  Wed Jul 24
+           Boca Juniors (ARG)      v Athletico PR (BRA)       2-0
+"""
+
+
+def test_openfootball_reads_the_cup_phases_without_the_country() -> None:
+    games = of.parse(COPA, 2019)
+    assert [(p, g.round) for p, g in games] == [(None, 1), ("Grupo 2", None), ("Octavos de final", None)]
+    assert games[0][1].home_team == "Delfín SC" and games[2][1].away_team == "Athletico PR"
+    assert of.complete(COPA, games)
+
+
+def test_openfootball_does_not_jump_a_year_when_a_cup_goes_back_in_the_calendar() -> None:
+    text = """▪ Gruppe 7
+  Tue Mar 3 2020
+    19:15  A v B  1-0
+  Tue Sep 15
+    19:15  B v A  0-0
+▪ Gruppe 8
+  Tue Mar 3
+    21:30  C v D  0-3
+  Sat Jan 30
+    17:00  C v A  1-0
+"""
+    dates = [g.match_date for _, g in of.parse(text, 2020)]
+    assert dates == [date(2020, 3, 3), date(2020, 9, 15), date(2020, 3, 3), date(2020, 1, 30)]
 
 
 def test_ligafutve_keeps_the_first_division_phases_of_the_year() -> None:
@@ -115,6 +160,10 @@ def test_pending_skips_what_is_published_and_the_current_season() -> None:
     assert ("per-liga-1", 2022) in jobs  # Wikipedia da sus resultados: falta league_result
     assert jobs[0][1] == 2024 and all(year <= 2024 for _, year in jobs)
     assert all(year < SEASON_YEAR for _, year in bf.pending({}))
+    old = {(uid, year) for uid, year in bf.pending({}) if year < bf.WIKI_FROM}
+    assert ("arg-liga-profesional-argentina", 2000) in old and ("arg-federal-a", 2010) in old
+    assert all(uid.startswith("arg-") for uid, _ in old)  # antes de 2014 solo Argentina tiene fuente
+    assert min(year for _, year in old) == 1985
 
 
 def test_run_writes_each_season_in_its_partition_and_resumes(

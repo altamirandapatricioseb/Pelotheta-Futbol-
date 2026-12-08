@@ -26,10 +26,28 @@ BASE_URL = "https://raw.githubusercontent.com/openfootball/south-america/master"
 FILES: dict[str, tuple[str, str, range]] = {
     "bra-serie-a": ("brazil", "br1", range(2018, 2026)),
     "bra-serie-b": ("brazil", "br2", range(2018, 2025)),  # 2025: 57 de 380
-    "col-primera-a": ("colombia", "co1", range(2023, 2025)),
+    "col-primera-a": ("colombia", "co1", range(2023, 2025)),  # 2025: 167 partidos, a medias
+    "csa-copa-libertadores": ("copa-libertadores", "copal", range(2014, 2026)),
+    "csa-copa-sudamericana": ("copa-libertadores", "copas", range(2014, 2026)),
 }
 
 ROUND_RE = re.compile(r"^▪\s*(?:(?P<phase>[^,]+),\s*)?(?:Matchday|Round)\s+(?P<n>\d+)")
+# Otros encabezados (copas): «▪ Gruppe 3», «▪ Round of 16», «▪ Final».
+HEADING_RE = re.compile(r"^▪\s*(?P<title>\S.*?)\s*$")
+HEADINGS = {
+    "Round of 16": "Octavos de final",
+    "Quarterfinals": "Cuartos de final",
+    "Quarter-finals": "Cuartos de final",
+    "Semifinals": "Semifinales",
+    "Semi-finals": "Semifinales",
+    "Final": "Final",
+    "Playoffs": "Repechaje",
+    "Qualifying": "Fase previa",
+    "Preliminary round": "Fase preliminar",
+    "Group": "Fase de grupos",
+}
+GROUP_RE = re.compile(r"^(?:Gruppe|Group)\s+(\w+)$")
+COUNTRY_RE = re.compile(r"\s+\([A-Z]{3}\)$")  # «Delfín SC (ECU)» en las copas
 DAY_RE = re.compile(
     r"^\s+[A-Z][a-z]{2}\s+(?P<mon>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})(?:\s+(?P<year>\d{4}))?\s*$"
 )
@@ -53,10 +71,16 @@ def parse(text: str, year: int) -> list[tuple[str | None, WikiGame]]:
     for line in text.splitlines():
         if m := ROUND_RE.match(line):
             phase, rnd = m["phase"], int(m["n"])
+        elif m := HEADING_RE.match(line):
+            title = m["title"].removeprefix("Finals, ")  # «Finals, Round of 16» en algunos años
+            g = GROUP_RE.match(title)
+            phase, rnd = (f"Grupo {g[1]}" if g else HEADINGS.get(title, title)), None
         elif m := DAY_RE.match(line):
             year = int(m["year"] or year)
             new = datetime.strptime(f"{m['day']} {m['mon']} {year}", "%d %b %Y").date()
-            if not m["year"] and day is not None and (day - new).days > 180:  # «Mon Jan 1» tras diciembre
+            # «Mon Jan 1» tras diciembre. Solo de fin a principio de año: las copas van por grupo, no en
+            # orden de fecha (Libertadores 2020 vuelve de septiembre a marzo).
+            if not m["year"] and day is not None and day.month >= 11 and new.month <= 2:
                 year += 1
                 new = new.replace(year=year)
             day = new
@@ -67,8 +91,8 @@ def parse(text: str, year: int) -> list[tuple[str | None, WikiGame]]:
                     WikiGame(
                         round=rnd,
                         match_date=day,
-                        home_team=m["home"],
-                        away_team=m["away"],
+                        home_team=COUNTRY_RE.sub("", m["home"]),
+                        away_team=COUNTRY_RE.sub("", m["away"]),
                         home_goals=int(m["hg"]),
                         away_goals=int(m["ag"]),
                         venue=None,

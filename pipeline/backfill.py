@@ -13,9 +13,14 @@ esa la escribe la exportación diaria.
 Fuentes, en orden de preferencia para los resultados de una liga y temporada:
 - Wikipedia en español (Bolivia, Ecuador, Perú), con los lectores de la temporada en curso.
 - SportsPress: comunidadfutve.com (Venezuela 2025) y ligafutve.org (Venezuela 2021–2024).
-- futbol-argentino-data (Argentina desde 2014; CC BY-SA, solo filas de Wikipedia).
-- OpenFootball (Brasil A y B, Colombia; CC0).
+- futbol-argentino-data (Argentina desde 1985; CC BY-SA, solo filas de Wikipedia y solo temporadas
+  completas).
+- OpenFootball (Brasil A y B, Colombia, Libertadores y Sudamericana; CC0).
+- Artículos de Wikipedia en español con otro nombre en temporadas pasadas (`HISTORY_TITLES`: Colombia,
+  Bolivia, Brasil, Perú).
 - La tabla oficial de la Wikipedia en inglés (Perú, Venezuela, Brasil B) reemplaza a la calculada.
+Antes de 2014 solo se buscan las ligas y años que alguna fuente cubre (hoy, Argentina). De las copas se
+publican solo resultados y fichas: una tabla única o situaciones de liga no tienen sentido en una copa.
 
 Uso:
     uv run python -m pipeline.backfill --out <carpeta> [--push] [--minutos 200]
@@ -45,7 +50,23 @@ from sources import wikipedia_league as wl
 from sources.http_client import PoliteClient
 from sources.wikipedia_league import WikiGame
 
-FIRST_YEAR = 2014
+FIRST_YEAR = fa.FIRST_YEAR
+WIKI_FROM = 2014  # Wikipedia y las tablas oficiales: antes no hay artículos con el formato que se lee
+CUP_VIEWS = {"league_result", "league_match_info"}
+# Artículos de temporadas pasadas que no siguen el nombre de `lw.LEAGUES` (revisados el 8-dic-2026).
+HISTORY_TITLES: dict[str, list[tuple[str | None, str]]] = {
+    "col-primera-a": [
+        ("Apertura", "Torneo Apertura {year} (Colombia)"),
+        ("Finalización", "Torneo Finalización {year} (Colombia)"),
+    ],
+    "bol-primera": [
+        ("Apertura", "Torneo Apertura {year} (Bolivia)"),
+        ("Clausura", "Torneo Clausura {year} (Bolivia)"),
+    ],
+    "bra-serie-a": [(None, "Campeonato Brasileño de Fútbol {year}")],
+    "per-liga-1": [(None, "Campeonato Descentralizado {year}")],
+}
+MIN_GAMES = 60  # de un artículo leído a medias (Apertura 2022 de Bolivia: 16 de 240) no se usa nada
 VIEWS = ["league_result", "league_standing", "league_situation", "league_match_info", "league_leader"]
 Tables = dict[str, list[dict[str, Any]]]
 Games = list[tuple[str | None, WikiGame]]
@@ -54,6 +75,12 @@ Games = list[tuple[str | None, WikiGame]]
 def _wikipedia(client: PoliteClient, uid: str, year: int) -> Tables:
     out = lw.collect(client, uid, year)
     out.pop("league_fixture", None)  # de una temporada cerrada no hay próximos partidos
+    return out
+
+
+def _wikipedia_history(client: PoliteClient, uid: str, year: int) -> Tables:
+    out = lw.collect(client, uid, year, titles=HISTORY_TITLES[uid], min_games=MIN_GAMES)
+    out.pop("league_fixture", None)
     return out
 
 
@@ -101,7 +128,7 @@ def _futbol_argentino_games(client: PoliteClient, uid: str, year: int) -> Games:
 
 # (nombre de la fuente en el cliente, qué ligas y años cubre, cómo arma las tablas), en orden de preferencia.
 RESULT_SOURCES: list[tuple[str, Callable[[str, int], bool], Callable[..., Tables]]] = [
-    (wl.SOURCE, lambda uid, year: uid in lw.LEAGUES, _wikipedia),
+    (wl.SOURCE, lambda uid, year: uid in lw.LEAGUES and year >= WIKI_FROM, _wikipedia),
     (sp.SOURCE, lambda uid, year: uid in lw.SPORTSPRESS and year >= 2025, _comunidadfutve),
     (
         sp.LIGAFUTVE_SOURCE,
@@ -118,6 +145,7 @@ RESULT_SOURCES: list[tuple[str, Callable[[str, int], bool], Callable[..., Tables
         lambda uid, year: of.url_of(uid, year) is not None,
         _from_games(of.SOURCE, _openfootball_games),
     ),
+    (wl.SOURCE, lambda uid, year: uid in HISTORY_TITLES and year >= WIKI_FROM, _wikipedia_history),
 ]
 
 
@@ -128,7 +156,7 @@ def has_results_source(uid: str, year: int) -> bool:
 def leagues() -> list[str]:
     """Ligas con alguna fuente de historial."""
     found = {uid for uid in lw.LEAGUES} | set(lw.EN_TABLES) | set(lw.SPORTSPRESS)
-    found |= set(fa.LEAGUES.values()) | set(of.FILES)
+    found |= set(fa.LEAGUES.values()) | set(of.FILES) | set(HISTORY_TITLES)
     return sorted(found)
 
 
@@ -150,6 +178,8 @@ def pending(
     jobs = []
     for year in range(last_year, FIRST_YEAR - 1, -1):
         for uid in leagues():
+            if year < WIKI_FROM and not has_results_source(uid, year):
+                continue
             have = published.get((uid, year), set())
             wanted = "league_result" if has_results_source(uid, year) else "league_standing"
             if wanted not in have:
@@ -215,7 +245,7 @@ def partition(clients: dict[str, PoliteClient], uid: str, year: int, current: se
             continue
         if out.get("league_result"):
             break
-    if uid in lw.EN_TABLES:
+    if uid in lw.EN_TABLES and year >= WIKI_FROM:
         try:
             official = lw.collect_tables(clients[wl.SOURCE], uid, year)["league_standing"]
         except lw.ERRORS as exc:
@@ -232,8 +262,9 @@ def partition(clients: dict[str, PoliteClient], uid: str, year: int, current: se
     if not any(out.values()):
         return {}
     tag = {"country_code": uid[:3].upper(), "competition_uid": uid}
-    tagged = {view: [{**r, **tag} for r in rows] for view, rows in out.items() if view in VIEWS}
-    tagged = {v: rows for v, rows in ex.same_names_as_table(tagged).items() if v in VIEWS and rows}
+    views = CUP_VIEWS if uid.startswith("csa-") else set(VIEWS)
+    tagged = {view: [{**r, **tag} for r in rows] for view, rows in out.items() if view in views}
+    tagged = {v: rows for v, rows in ex.same_names_as_table(tagged).items() if v in views and rows}
     names = {r[c] for view, rows in tagged.items() for r in rows for c in NAME_COLUMNS[view] if r.get(c)}
     return rename(tagged, current_names(names, current))
 

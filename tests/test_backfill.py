@@ -1,0 +1,182 @@
+"""Historial de temporadas pasadas (etapas 7 y 9): lectores abiertos y recorrido reanudable, sin red."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from datetime import date
+from pathlib import Path
+
+import pyarrow.parquet as pq
+import pytest
+
+from pipeline import backfill as bf
+from pipeline.export_parquet import OPEN_SOURCES
+from pipeline.season import SEASON_YEAR
+from sources import futbol_argentino as fa
+from sources import openfootball as of
+from sources import sportspress as sp
+from sources.wikipedia_league import WikiGame
+
+OPENFOOTBALL = """= Colombia Primera A 2023
+
+# Matches    3
+
+▪ Apertura, Matchday 1
+  Fri Dec 29 2023
+    19:30  Santa Fe                v Deportes Tolima          0-0
+  Mon Jan 1
+    18:00  Once Caldas             v Fortaleza FC             2-1 (1-1)
+▪ Apertura, Matchday 2
+  Tue Jan 2
+           Millonarios             v Santa Fe                 3-2
+"""
+
+
+def test_openfootball_carries_the_year_and_the_phase() -> None:
+    games = of.parse(OPENFOOTBALL, 2023)
+    assert [(ph, g.round, g.match_date, g.kickoff) for ph, g in games] == [
+        ("Apertura", 1, date(2023, 12, 29), "19:30"),
+        ("Apertura", 1, date(2024, 1, 1), "18:00"),
+        ("Apertura", 2, date(2024, 1, 2), None),
+    ]
+    once = games[1][1]
+    assert (once.home_team, once.away_team, once.home_goals, once.away_goals) == (
+        "Once Caldas",
+        "Fortaleza FC",
+        2,
+        1,
+    )
+    assert of.complete(OPENFOOTBALL, games)
+    assert not of.complete(OPENFOOTBALL.replace("Matches    3", "Matches    380"), games)
+    assert of.url_of("bra-serie-b", 2025) is None and of.url_of("bra-serie-a", 2018)
+
+
+ARG_CSV = (
+    "date,time,home_team,away_team,home_score,away_score,home_pens,away_pens,tournament,season,phase,group,"
+    "matchday,venue,neutral,source,status\n"
+    "2024-02-01,19:00,Boca Juniors,River Plate,1,0,,,Primera Division - Apertura,2024,zonas,Zona A,Fecha 3,"
+    "La Bombonera,false,https://es.wikipedia.org/wiki/X,\n"
+    "2024-02-02,,Atlanta,Almagro,2,2,,,Primera Nacional,2024,,,Octavos,,false,https://es.wikipedia.org/wiki/Y,\n"
+    "2024-02-03,,Tigre,Lanús,1,1,,,Primera Division - Apertura,2024,,,Fecha 4,,false,"
+    "https://es.wikipedia.org/wiki/X + https://www.rsssf.org/,\n"
+    "2024-02-04,,Tigre,Lanús,0,0,,,Primera Division - Apertura,2024,,,Fecha 5,,false,"
+    "https://es.wikipedia.org/wiki/X,suspendido\n"
+    "2024-02-05,,Comunicaciones,Colegiales,1,0,,,Primera B,2024,,,Fecha 1,,false,https://es.wikipedia.org/wiki/Z,\n"
+)
+
+
+def test_futbol_argentino_takes_only_whole_wikipedia_rows_of_its_league() -> None:
+    ((phase, g),) = fa.parse(ARG_CSV, "arg-liga-profesional-argentina")  # sin RSSSF ni suspendidos
+    assert (
+        phase == "Apertura · Zona A" and g.round == 3 and g.venue == "La Bombonera" and g.kickoff == "19:00"
+    )
+    ((phase, g),) = fa.parse(ARG_CSV, "arg-primera-nacional")
+    assert phase == "Primera Nacional · Octavos" and g.round is None
+    assert len(fa.parse(ARG_CSV, "arg-primera-b")) == 1
+    assert fa.league_of("Primera B Nacional") is None and fa.league_of("Primera B") == "arg-primera-b"
+
+
+def test_ligafutve_keeps_the_first_division_phases_of_the_year() -> None:
+    seasons = [
+        {"id": 235, "name": "Temporada 2022 Liga FUTVE Fase Regular"},
+        {"id": 239, "name": "Temporada 2022 Liga FUTVE 2 Grupo Centro Oriental"},
+        {"id": 288, "name": "Cuadrangular A - Torneo Apertura Temporada 2024"},
+    ]
+    assert sp.ligafutve_phases(seasons, 2022) == {235: "Fase Regular"}
+    assert sp.ligafutve_phases(seasons, 2024) == {288: "Cuadrangular A - Apertura"}
+
+
+def test_names_take_todays_spelling_only_when_unambiguous() -> None:
+    current = {"Flamengo", "Vasco da Gama", "Atlético Mineiro", "Atlético Paranaense"}
+    alias = bf.current_names({"Flamengo RJ", "Vasco da Gama RJ", "Paraná Clube", "Atlético MG"}, current)
+    assert alias == {"Flamengo RJ": "Flamengo", "Vasco da Gama RJ": "Vasco da Gama"}
+    assert bf.current_names({"Botafogo SP"}, {"Botafogo", "Botafogo-SP"}) == {}  # dos candidatos: ninguno
+
+
+def _file(uid: str, year: int, tabla: str) -> dict[str, str]:
+    return {"ruta": f"pais={uid[:3].upper()}/liga={uid}/temporada={year}/{tabla}.parquet", "tabla": tabla}
+
+
+def test_pending_skips_what_is_published_and_the_current_season() -> None:
+    published = bf.done(
+        {
+            "archivos": [
+                _file("bra-serie-a", 2024, "league_result"),
+                _file("ven-primera", 2019, "league_standing"),
+                _file("per-liga-1", 2022, "league_standing"),
+            ]
+        }
+    )
+    jobs = bf.pending(published, last_year=2024)
+    assert ("bra-serie-a", 2024) not in jobs and ("bra-serie-b", 2024) in jobs
+    assert ("ven-primera", 2019) not in jobs  # sin fuente de resultados ese año: la tabla alcanza
+    assert ("per-liga-1", 2022) in jobs  # Wikipedia da sus resultados: falta league_result
+    assert jobs[0][1] == 2024 and all(year <= 2024 for _, year in jobs)
+    assert all(year < SEASON_YEAR for _, year in bf.pending({}))
+
+
+def test_run_writes_each_season_in_its_partition_and_resumes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    games: bf.Games = [
+        ("Fase", WikiGame(1, date(2024, 3, 1), "Flamengo RJ", "Santos FC", 2, 0, None)),
+        ("Fase", WikiGame(2, date(2024, 3, 8), "Santos FC", "Flamengo RJ", 1, 1, None)),
+    ]
+    source = bf._from_games("openfootball", lambda client, uid, year: games)
+    monkeypatch.setattr(bf, "RESULT_SOURCES", [("openfootball", lambda uid, year: year == 2024, source)])
+    monkeypatch.setattr(bf, "pending", lambda published: [] if published else [("bra-serie-a", 2024)])
+
+    def read(ruta: str) -> list[dict[str, str]]:
+        return [{"team_name": "Flamengo"}, {"team_name": "Santos"}]
+
+    today = {"archivos": [_file("bra-serie-a", SEASON_YEAR, "league_standing")]}
+    clients = {"openfootball": None}
+    assert bf.run(today, read, tmp_path, time.monotonic() + 60, clients) == []  # type: ignore[arg-type]
+    written = bf.run(None, read, tmp_path, time.monotonic() + 60, clients)  # type: ignore[arg-type]
+    assert written == [("bra-serie-a", 2024)]
+    files = {
+        f["ruta"]: f
+        for f in json.loads((tmp_path / "publico" / "manifest.json").read_text("utf-8"))["archivos"]
+    }
+    part = "pais=BRA/liga=bra-serie-a/temporada=2024"
+    assert {f"{part}/{v}.parquet" for v in ("league_result", "league_standing", "league_situation")} <= set(
+        files
+    )
+    assert files[f"{part}/league_result.parquet"]["fuentes"] == ["openfootball"]
+    standing = pq.read_table(tmp_path / "publico" / part / "league_standing.parquet").to_pylist()
+    assert [(r["team_name"], r["points"]) for r in standing] == [("Flamengo RJ", 4), ("Santos FC", 1)]
+    # Sin tiempo no empieza ninguna liga.
+    monkeypatch.setattr(bf, "pending", lambda published: [("bra-serie-a", 2024)])
+    assert bf.run(None, read, tmp_path / "b", time.monotonic() - 1, clients) == []  # type: ignore[arg-type]
+
+
+def test_old_names_take_todays_spelling_of_the_same_league(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    games: bf.Games = [("Fase", WikiGame(1, date(2024, 3, 1), "Flamengo RJ", "Santos FC", 2, 0, None))]
+    source = bf._from_games("openfootball", lambda client, uid, year: games)
+    monkeypatch.setattr(bf, "RESULT_SOURCES", [("openfootball", lambda uid, year: True, source)])
+    out = bf.partition({"openfootball": None}, "bra-serie-a", 2024, {"Flamengo", "Santos"})  # type: ignore[dict-item]
+    assert {(r["home_team"], r["away_team"]) for r in out["league_result"]} == {("Flamengo", "Santos")}
+    assert {r["team_name"] for r in out["league_standing"]} == {"Flamengo", "Santos"}
+    assert {r["competition_uid"] for rows in out.values() for r in rows} == {"bra-serie-a"}
+
+
+def test_every_system_league_with_open_history_is_walked() -> None:
+    assert {"arg-federal-a", "bra-serie-b", "ven-primera", "bol-primera", "col-primera-a"} <= set(
+        bf.leagues()
+    )
+
+
+def test_sources_of_new_rows_are_publishable() -> None:
+    assert {name for name, _, _ in bf.RESULT_SOURCES} <= set(OPEN_SOURCES)
+
+
+def test_the_workflow_shares_the_export_lock_and_uploads_before_the_timeout() -> None:
+    workflow = Path(".github/workflows/backfill.yml").read_text("utf-8")
+    assert "group: export-parquet" in workflow  # las dos reescriben el manifest
+    timeout = int(re.search(r"timeout-minutes: (\d+)", workflow).group(1))
+    default = int(re.search(r"default: '(\d+)'", workflow).group(1))
+    assert default + 30 <= timeout  # margen para escribir y subir

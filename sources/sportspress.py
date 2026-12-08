@@ -74,3 +74,25 @@ def parse_events(
             )
         )
     return games
+
+
+# La web oficial de la Liga FUTVE (etapa 7): partidos de 2021 a 2025 con la misma API, sin clave y con
+# robots.txt que la permite. Allí cada fase es una «temporada» de SportsPress y la primera es la liga 20.
+LIGAFUTVE_SOURCE = "ligafutve"
+LIGAFUTVE_URL = "https://ligafutve.org/wp-json/sportspress/v2"
+LIGAFUTVE_LEAGUE = 20
+
+
+def ligafutve_phases(seasons: list[dict[str, Any]], season_year: int) -> dict[int, str]:
+    """Fases de primera de ese año: id de la «temporada» de SportsPress → nombre corto.
+
+    «Temporada 2022 Liga FUTVE Fase Regular» → «Fase Regular»; «Cuadrangular A - Torneo Apertura
+    Temporada 2024» → «Cuadrangular A - Apertura». La segunda división (Liga FUTVE 2) queda afuera."""
+    out = {}
+    for s in seasons:
+        name = str(s.get("name") or "")
+        if not re.search(rf"\bTemporada {season_year}\b", name) or re.search(r"futve 2", name, re.I):
+            continue
+        short = re.sub(rf"Torneo |Temporada {season_year}|Liga FUTVE", "", name)
+        out[int(s["id"])] = re.sub(r"\s+", " ", short).strip(" -") or "Temporada"
+    return out

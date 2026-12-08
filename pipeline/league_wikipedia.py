@@ -302,32 +302,31 @@ def collect_tables(
 SPORTSPRESS = {"ven-primera": sp.BASE_URL}
 
 
+def sportspress_pages(client: PoliteClient, base: str, path: str, **params: Any) -> list[dict[str, Any]]:
+    """Todas las páginas de un listado de la API REST de SportsPress (de a 100)."""
+    out: list[dict[str, Any]] = []
+    for page in range(1, 50):
+        query = {"per_page": 100, "page": page, **params}
+        chunk = json.loads(
+            client.get(f"{base}/{path}", params={k: str(v) for k, v in query.items()}, use_cache=False).text()
+        )
+        if not isinstance(chunk, list):  # el JSON de error de WordPress: un dict, no una lista
+            if page > 1 and isinstance(chunk, dict) and chunk.get("code") == "rest_post_invalid_page_number":
+                break  # pedimos una página de más porque el total es múltiplo de 100
+            raise ValueError(f"SportsPress {path}: {str(chunk)[:80]}")
+        out += chunk
+        if len(chunk) < 100:
+            break
+    return out
+
+
 def collect_sportspress(
     client: PoliteClient, league_uid: str, season_year: int, weather: om.OpenMeteoClient | None = None
 ) -> dict[str, list[dict[str, Any]]]:
     base = SPORTSPRESS[league_uid]
 
     def pages(path: str, **params: Any) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for page in range(1, 50):
-            query = {"per_page": 100, "page": page, **params}
-            chunk = json.loads(
-                client.get(
-                    f"{base}/{path}", params={k: str(v) for k, v in query.items()}, use_cache=False
-                ).text()
-            )
-            if not isinstance(chunk, list):  # el JSON de error de WordPress: un dict, no una lista
-                if (
-                    page > 1
-                    and isinstance(chunk, dict)
-                    and chunk.get("code") == "rest_post_invalid_page_number"
-                ):
-                    break  # pedimos una página de más porque el total es múltiplo de 100
-                raise ValueError(f"SportsPress {path}: {str(chunk)[:80]}")
-            out += chunk
-            if len(chunk) < 100:
-                break
-        return out
+        return sportspress_pages(client, base, path, **params)
 
     season = next((s["id"] for s in pages("seasons") if s.get("name") == str(season_year)), None)
     if season is None:

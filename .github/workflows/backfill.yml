@@ -1,0 +1,34 @@
+# Historial de temporadas pasadas (etapas 7 y 9 de docs/plan-escala-conmebol.md): pipeline/backfill.py.
+# Se lanza a mano. Es reanudable: lo ya publicado en Hugging Face no se vuelve a bajar, así que cada
+# corrida sigue donde cortó la anterior. Comparte grupo con «Exportar Parquet»: nunca suben a la vez
+# (las dos reescriben el manifest). Solo fuentes abiertas: no usa el dataset privado ni la caché diaria.
+name: Historial
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutos:
+        description: 'Minutos de bajada antes de subir (el job corta a los 240)'
+        default: '200'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: export-parquet
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      - run: uv sync --locked
+      - name: Bajar y subir lo que falta
+        run: uv run python -m pipeline.backfill --out "$RUNNER_TEMP/parquet" --push --minutos "$MINUTOS"
+        env:
+          MINUTOS: ${{ inputs.minutos }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_DATASET_REPO: ${{ secrets.HF_DATASET_REPO }}

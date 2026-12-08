@@ -54,6 +54,9 @@ OPEN_SOURCES = {
     "comunidadfutve": "Comunidad FUTVE (comunidadfutve.com): resultados de la Liga FUTVE, citando la fuente",
     "wikidata": "Wikidata (CC0)",
     "openfootball": "OpenFootball (CC0)",
+    "ligafutve": "Liga FUTVE (ligafutve.org): resultados de la Liga FUTVE, citando la fuente",
+    "futbol_argentino_data": "futbol-argentino-data (github.com/rhinoah/futbol-argentino-data), "
+    "de Wikipedia en español (CC BY-SA 4.0)",
     "pelotheta": "Cálculo propio de Pelotheta Θ",
 }
 
@@ -398,7 +401,7 @@ def keep_published(folder: Path, published: dict[str, Any] | None) -> None:
         (folder / "README.md").write_text(dataset_card(manifest), "utf-8")
 
 
-def published_manifest(repo: str, token: str) -> dict[str, Any] | None:
+def published_manifest(repo: str, token: str | None) -> dict[str, Any] | None:
     """El manifest que está hoy en el repo de Hugging Face; None si todavía no hay."""
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError

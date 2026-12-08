@@ -55,13 +55,19 @@ const metadata: Metadata = {
   robots: { index: true, follow: true },
 };
 
+// Las temporadas salen de leer los partidos de años pasados: llegan después, sin frenar la página.
+async function Seasons({ uid, selected }: { uid: string; selected: number }) {
+  // Sin el archivo (caído), el selector no aparece: queda la temporada en curso.
+  const seasons = await listSeasons(uid).catch(() => []);
+  return <SeasonPicker seasons={seasons} selected={selected} />;
+}
+
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   // Tema elegido con el botón del header; sin cookie, manda la preferencia del sistema.
   const saved = (await cookies()).get(THEME_COOKIE)?.value;
   const theme = saved === 'dark' || saved === 'light' ? saved : undefined;
   const team = await getSelectedTeam();
-  // Sin el archivo (caído), el selector no aparece: queda la temporada en curso.
-  const [seasons, season] = await Promise.all([listSeasons(team.uid).catch(() => []), getSelectedSeason()]);
+  const season = await getSelectedSeason();
   return (
     <html lang="es-AR" className={`${montserrat.variable} ${greek.variable}`} data-theme={theme}>
       <body className="antialiased">
@@ -74,7 +80,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
             systemMark={<SystemMark />}
             seasonPicker={
               <Suspense>
-                <SeasonPicker seasons={seasons} selected={season} />
+                <Seasons uid={team.uid} selected={season} />
               </Suspense>
             }
           />

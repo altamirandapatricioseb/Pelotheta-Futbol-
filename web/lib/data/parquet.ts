@@ -242,9 +242,10 @@ export async function listSeasons(uid: string): Promise<number[]> {
     );
     await Promise.all(
       past.map(async (f) => {
+        const year = /temporada=(\d{4})/.exec(f.ruta)?.[1];
+        if (!year) return;
         const rows = await readTable(f.ruta, resultClubsSchema);
-        const year = /temporada=(d{4})/.exec(f.ruta)?.[1];
-        if (year && rows.some((r) => mine(r.home_team) || mine(r.away_team))) years.add(Number(year));
+        if (rows.some((r) => mine(r.home_team) || mine(r.away_team))) years.add(Number(year));
       }),
     );
   }

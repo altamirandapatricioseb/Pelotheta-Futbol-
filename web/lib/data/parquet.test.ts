@@ -7,7 +7,8 @@ vi.mock('server-only', () => ({}));
 // `cache` de React solo memoiza dentro de un render: en los tests cada llamada vuelve a leer.
 vi.mock('react', () => ({ cache: <T>(fn: T) => fn }));
 
-const { getClubContext, listClubs, nameMatcher, readScoped, slug } = await import('./parquet');
+const { getClubContext, listClubs, listSeasons, nameMatcher, readScoped, slug } = await import('./parquet');
+const { SEASON } = await import('@/lib/season');
 
 const FIXTURES = fileURLToPath(new URL('./__fixtures__/', import.meta.url));
 
@@ -54,6 +55,28 @@ describe('archivo abierto en Parquet', () => {
     const withCups = await readScoped('arg-club-b', 'league_result', schema, { cups: true });
     expect(withCups.length).toBeGreaterThan(national.length);
     expect(national.every((r) => r.league === null || !r.league.startsWith('csa-'))).toBe(true);
+  });
+
+  it('lista la temporada pasada en que el club jugó su liga, y siempre la en curso', async () => {
+    const manifest = JSON.parse(readFileSync(FIXTURES + 'manifest.json', 'utf8')) as {
+      archivos: { ruta: string; tabla: string }[];
+    };
+    // El mismo archivo de partidos, publicado también como el de la temporada anterior.
+    manifest.archivos.push({
+      ruta: `pais=ARG/liga=arg-liga/temporada=${String(SEASON - 1)}/league_result.parquet`,
+      tabla: 'league_result',
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        const name = url.split('/').pop() ?? '';
+        return Promise.resolve(
+          new Response(name === 'manifest.json' ? JSON.stringify(manifest) : readFileSync(FIXTURES + name)),
+        );
+      }),
+    );
+    expect(await listSeasons('arg-club-a')).toEqual([SEASON, SEASON - 1]);
+    expect(await listSeasons('arg-otro')).toEqual([SEASON]);
   });
 
   it('el id coincide con core.slug de la base', () => {

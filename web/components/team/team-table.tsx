@@ -24,13 +24,13 @@ import { StatReading } from '@/components/stats/stat-reading';
 import { useGrowOnlyHeight, useHoverPreview } from '@/components/stats/use-hover-preview';
 
 import { SeasonBoard } from './season-board';
-import { SEASON } from '@/lib/season';
 
 const GROUP_SORT = '__grupo';
 const ROW_LAYOUT = { type: 'spring', stiffness: 520, damping: 44 } as const;
 const LEVEL_TEXT = { A: 'dato directo de una fuente', B: 'calculado', C: 'no disponible en fuentes gratuitas' };
 
 interface TeamTableProps {
+  season: number;
   matches: TeamMatchRow<number | string>[];
   catalog: StatDef[];
   sets: StatSet[];
@@ -60,6 +60,7 @@ export function TeamTableView({
   initialSet,
   initialView,
   teamName,
+  season,
   matchBase = '/partido/',
 }: TeamTableProps) {
   const byId = useMemo(() => new Map(catalog.map((s) => [s.id, s])), [catalog]);
@@ -605,7 +606,7 @@ export function TeamTableView({
       )}
       <p className="flex items-center gap-2 text-xs text-muted">
         <InfoIcon size={14} aria-hidden="true" />
-        Partidos oficiales de {SEASON}. Los porcentajes y cocientes se calculan sumando numeradores y denominadores
+        Partidos oficiales de {season}. Los porcentajes y cocientes se calculan sumando numeradores y denominadores
         (solo con los partidos que tienen los dos datos). * = estimada. n/d = no disponible.
       </p>
     </div>

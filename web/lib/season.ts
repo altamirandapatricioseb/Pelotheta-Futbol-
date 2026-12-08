@@ -7,3 +7,23 @@ export function currentSeason(today: Date = new Date()): number {
 }
 
 export const SEASON = currentSeason();
+
+// Selector de temporada (etapas 7 y 9): cookie como la del club, la misma para todos los clubes. El
+// historial abierto arranca en 2014 (pipeline/backfill.py).
+export const SEASON_COOKIE = 'temporada';
+export const FIRST_SEASON = 2014;
+
+/** Año de la cookie o de la URL; la temporada en curso si falta o no es un año del archivo. */
+export function parseSeason(raw: string | null | undefined, current: number = SEASON): number {
+  const year = raw && /^\d{4}$/.test(raw) ? Number(raw) : current;
+  return year >= FIRST_SEASON && year <= current ? year : current;
+}
+
+/** ¿El archivo de esta ruta (`…/temporada=2024/…`) es de la temporada elegida? La en curso suma los
+ * archivos fechados después (próximos partidos de enero) y los que no tienen temporada. */
+export function inSeason(ruta: string, season: number, current: number = SEASON): boolean {
+  const found = /temporada=(\d{4})/.exec(ruta);
+  if (!found) return season === current;
+  const year = Number(found[1]);
+  return season === current ? year >= current : year === season;
+}

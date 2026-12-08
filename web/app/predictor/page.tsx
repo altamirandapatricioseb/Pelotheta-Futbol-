@@ -7,8 +7,8 @@ import { ErrorNotice } from '@/components/error-notice';
 import { ModelHeader } from '@/components/models/common';
 import { PredictorView } from '@/components/models/predictor-view';
 import { getModelRun, getPredictions, getStatTests } from '@/lib/data/models';
+import { getSelectedSeason } from '@/lib/selected-season';
 import { getSelectedTeam } from '@/lib/selected-team';
-import { SEASON } from '@/lib/season';
 
 export const metadata: Metadata = {
   description:
@@ -16,7 +16,7 @@ export const metadata: Metadata = {
 };
 
 export default async function PredictorPage() {
-  const team = await getSelectedTeam();
+  const [team, season] = await Promise.all([getSelectedTeam(), getSelectedSeason()]);
   const [run, data, tests, matches] = await Promise.all([
     getModelRun(team, 'predictor_partido'),
     getPredictions(team),
@@ -25,7 +25,7 @@ export default async function PredictorPage() {
   ]);
   return (
     <div className="grid gap-6">
-      <ModelHeader title="Predictor" subtitle={`${team.name} · liga ${String(SEASON)} · modelo de Poisson`} />
+      <ModelHeader title="Predictor" subtitle={`${team.name} · liga ${String(season)} · modelo de Poisson`} />
       {!run.ok ? (
         <ErrorNotice code={run.code} />
       ) : !data.ok ? (

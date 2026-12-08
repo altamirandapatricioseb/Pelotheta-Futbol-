@@ -63,7 +63,7 @@ const CHART_SOURCE: Record<string, string> = {
   g19: 'StrikerAPI (liga)',
   g57: 'Promiedos (goleadores de la liga)',
   g58: 'Promiedos (partidos de la liga)',
-  g76: `Promiedos (${String(SEASON - 1)} y ${String(SEASON)})`,
+  g76: 'Resultados de la liga: temporada elegida y la anterior',
   g77: 'Open-Meteo y Promiedos',
   g87: 'ScoutingStats',
   g88: 'StrikerAPI',
@@ -291,7 +291,7 @@ function tiles(category: string, ctx: ChartContext): Tile[] {
   }
 }
 
-export function Landing({ data, charts }: { data: LandingData; charts: ChartDef[] }) {
+export function Landing({ data, charts, season }: { data: LandingData; charts: ChartDef[]; season: number }) {
   const [competition, setCompetition] = useState('todas');
   const [venue, setVenue] = useState<Venue>('todos');
   const [active, setActive] = useState('A');
@@ -375,7 +375,7 @@ export function Landing({ data, charts }: { data: LandingData; charts: ChartDef[
             <span className="title-trace">Gráficos</span>
           </h1>
           <p className="mt-2 text-muted">
-            {data.team} {SEASON} · {charts.length} gráficos en {sections.length} categorías · {working} con datos
+            {data.team} {season} · {charts.length} gráficos en {sections.length} categorías · {working} con datos
           </p>
         </div>
         <div

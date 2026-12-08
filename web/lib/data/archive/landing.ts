@@ -26,7 +26,7 @@ import { getClubSituationMatches } from '@/lib/data/archive/situations';
 import type { Shot } from '@/lib/data/landing';
 import { DATASET_URL, getClubContext, nameMatcher, readScoped, type ArchiveResult } from '@/lib/data/parquet';
 import { getClubPlayerData } from '@/lib/data/players';
-import { SEASON } from '@/lib/season';
+import { getSelectedSeason } from '@/lib/selected-season';
 import type { SelectedTeam } from '@/lib/selected-team';
 import type { TeamMatchRow } from '@/lib/stats/catalog';
 import { aggregateRows, situationMembers } from '@/lib/situations/compute';
@@ -141,11 +141,12 @@ export async function getArchiveLanding(
   matches: readonly TeamMatchRow[],
 ): Promise<ArchiveResult<ArchiveLanding>> {
   try {
-    const [context, updated, players, situ] = await Promise.all([
+    const [context, updated, players, situ, season] = await Promise.all([
       getClubContext(team.uid),
       generatedAt(),
       getClubPlayerData(team),
       getClubSituationMatches(team.uid),
+      getSelectedSeason(),
     ]);
     if (!context.ok) return context;
     const league = context.data?.league ?? null;
@@ -153,7 +154,8 @@ export async function getArchiveLanding(
     const inLeague = <T>(rows: { row: T; league: string | null }[]) =>
       league === null ? [] : rows.filter((r) => r.league === league).map((r) => r.row);
     const scope = { cups: true, league };
-    const [results, standings, leaders, lines, profiles, info, momentum, shots, projection, series, previous, closed] =
+    const before = { league, season: season - 1 };
+    const [results, standings, leaders, lines, profiles, info, momentum, shots, projection, series, ...previous] =
       await Promise.all([
         readScoped(team.uid, 'league_result', resultSchema),
         readScoped(team.uid, 'league_standing', standingSchema),
@@ -165,13 +167,15 @@ export async function getArchiveLanding(
         optional(() => readScoped(team.uid, 'league_match_shot', shotSchema, { league, priv: true }), true),
         optional(() => readScoped(team.uid, 'league_player_projection', projectionSchema, { league })),
         optional(() => readScoped(team.uid, 'league_player_projection_series', seriesSchema, { league })),
-        // Temporada anterior: tabla aparte (Wikipedia) y resultados cerrados de la Liga Profesional.
-        optional(() => readScoped(team.uid, 'league_result_previous', resultSchema, { league })),
-        optional(() => readScoped(team.uid, 'league_result', resultSchema, { league, priv: true }), true),
+        // Temporada anterior: tabla aparte de la exportación diaria (Wikipedia), resultados del historial y
+        // resultados cerrados de la Liga Profesional.
+        optional(() => readScoped(team.uid, 'league_result_previous', resultSchema, before)),
+        optional(() => readScoped(team.uid, 'league_result', resultSchema, before)),
+        optional(() => readScoped(team.uid, 'league_result', resultSchema, { ...before, priv: true }), true),
       ]);
     // Los archivos de la temporada anterior traen su año; los viejos sin columna son de la actual.
     const allLeague = inLeague(results);
-    const leagueResults = allLeague.filter((r) => (r.season ?? SEASON) === SEASON);
+    const leagueResults = allLeague.filter((r) => (r.season ?? season) === season);
     const leagueLines = inLeague(lines);
     // La serie de la liga entera pesa: solo los jugadores del club (por su fila de proyección).
     const squad = new Set(projection.flatMap(({ row }) => (isMine(row.team_name) ? [row.player_id] : [])));
@@ -207,7 +211,7 @@ export async function getArchiveLanding(
           isMine,
         ),
         previousSeason: seasonPoints(
-          [...allLeague, ...inLeague(previous), ...inLeague(closed)].filter((r) => r.season === SEASON - 1),
+          [...allLeague, ...previous.flatMap(inLeague)].filter((r) => r.season === season - 1),
           isMine,
         ),
         tableEvolution: tableEvolution(leagueResults, isMine),

@@ -2459,3 +2459,14 @@ h3 {
 .scout-table tbody th {
   font-weight: 500;
 }
+
+/* --- Selector de temporada (etapas 7 y 9) ------------------------------------------------- */
+.season-picker__select {
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  padding: 4px 8px;
+}

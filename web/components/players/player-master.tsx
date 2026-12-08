@@ -20,7 +20,6 @@ import {
 import { nextSort, type SortState } from '@/lib/stats/sort';
 import { StatReading } from '@/components/stats/stat-reading';
 import { useGrowOnlyHeight, useHoverPreview } from '@/components/stats/use-hover-preview';
-import { SEASON } from '@/lib/season';
 import type { Id } from '@/lib/team-cookie';
 
 const NAME_SORT = '__nombre';
@@ -52,6 +51,7 @@ const CARD_METRICS = [
 ];
 
 interface PlayerMasterProps {
+  season: number;
   players: PlayerRow[];
   catalog: StatDef[];
   sets: StatSet[];
@@ -83,6 +83,7 @@ export function PlayerMasterView({
   initialPlayerId,
   initialStat,
   initialSet,
+  season,
   sources = null,
 }: PlayerMasterProps) {
   const byId = useMemo(() => new Map(catalog.map((s) => [s.id, s])), [catalog]);
@@ -645,7 +646,7 @@ export function PlayerMasterView({
       </div>
       <p className="flex items-center gap-2 text-xs text-muted">
         <InfoIcon size={14} aria-hidden="true" />
-        Minutos sin contar el descuento. Partidos oficiales de {SEASON}. * = estimada (calculada con un supuesto). n/d =
+        Minutos sin contar el descuento. Partidos oficiales de {season}. * = estimada (calculada con un supuesto). n/d =
         no disponible en las fuentes gratuitas.
       </p>
     </div>

@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { loadClub } from '@/lib/data/archive/team';
 import { getClubContext, isCup, LEAGUE_NAMES, nameMatcher, readScoped, type ArchiveResult } from '@/lib/data/parquet';
-import { SEASON } from '@/lib/season';
+import { getSelectedSeason } from '@/lib/selected-season';
 import { clubSituations, shotGoalStats, type ClubSituations } from '@/lib/situations/matches';
 
 // Filas del archivo abierto que usan las tarjetas de Situaciones de un club: liga del club y copas (Copa
@@ -133,7 +133,7 @@ export async function getClubSituationMatches(uid: string): Promise<ArchiveResul
       {
         name: club.data.name,
         league: club.data.league,
-        season: String(SEASON),
+        season: String(await getSelectedSeason()),
         mine: nameMatcher(club.data.names),
         leagueName: (league) => LEAGUE_NAMES[league ?? ''],
         isCup,

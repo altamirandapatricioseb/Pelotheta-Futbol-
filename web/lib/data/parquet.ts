@@ -5,6 +5,9 @@ import { cache } from 'react';
 import { compressors } from 'hyparquet-compressors';
 import { z } from 'zod';
 
+import { inSeason, SEASON } from '@/lib/season';
+import { getSelectedSeason } from '@/lib/selected-season';
+
 // Capa fría pública (docs/formato-parquet.md). Se lee en el servidor y se cachea una hora: Hugging
 // Face recibe un pedido por archivo y hora, no uno por visita (límite anónimo: 3000 cada 5 min por IP).
 export const DATASET_URL = 'https://huggingface.co/datasets/pelotheta/pelotheta-futbol';
@@ -87,7 +90,6 @@ const getPrivateManifest = cache(async () =>
   manifestSchema.parse(await (await fetchFile('manifest.json', true)).json()),
 );
 
-// shortcut: lee todas las temporadas y ligas del país juntas; con varias temporadas hay que elegir la última.
 // Países y competiciones que lista el sistema (web/config/teams.ts), con su nombre para la web.
 export const COUNTRIES: Record<string, string> = {
   ARG: 'Argentina',
@@ -124,7 +126,6 @@ export const LEAGUE_NAMES: Record<string, string> = {
 // Fuentes que permiten publicar sus datos (las demás solo dejan salir lo derivado).
 const OPEN_SOURCES = new Set(['promiedos', 'wikipedia', 'comunidadfutve']);
 const leagueOf = (path: string) => /liga=([^/]+)/.exec(path)?.[1] ?? null;
-// shortcut: lee todas las temporadas y ligas del país juntas; con varias temporadas hay que elegir la última.
 // Copas continentales (5k-5): sus archivos van en pais=CSA y se suman a los partidos, tablas y próximos
 // partidos de los clubes de cualquier país.
 export const isCup = (league: string | null) => league?.includes('-copa-') ?? false;
@@ -136,7 +137,8 @@ const countryTables = cache(async (country: string) => {
   const tagged = <T>(tabla: string, schema: z.ZodType<T>) =>
     Promise.all(
       manifest.archivos
-        .filter((f) => f.tabla === tabla && inScope(f.ruta, country, false))
+        // El índice de clubes es el de hoy: un club que bajó de categoría no aparece en la de antes.
+        .filter((f) => f.tabla === tabla && inScope(f.ruta, country, false) && inSeason(f.ruta, SEASON))
         .map(async (f) => (await readTable(f.ruta, schema)).map((r) => ({ row: r, league: leagueOf(f.ruta) }))),
     );
   const [results, standings, profiled] = await Promise.all([
@@ -166,15 +168,21 @@ export async function readScoped<T>(
   uid: string,
   tabla: string,
   schema: z.ZodType<T>,
-  opts: { cups?: boolean; priv?: boolean; league?: string | null } = {},
+  opts: { cups?: boolean; priv?: boolean; league?: string | null; season?: number } = {},
 ): Promise<{ row: T; league: string | null }[]> {
   const manifest = opts.priv ? await getPrivateManifest() : await getManifest();
+  // La temporada del selector, la misma para todas las interfaces; `season` pide otra (la anterior).
+  const season = opts.season ?? (await getSelectedSeason());
   // Con `league`, solo la liga del club y las copas: un alias corto («Racing», «Nacional») puede ser
   // otro club en otra categoría del mismo país.
   const ownLeague = (ruta: string) =>
     opts.league === undefined || leagueOf(ruta) === opts.league || isCup(leagueOf(ruta));
   const files = manifest.archivos.filter(
-    (f) => f.tabla === tabla && inScope(f.ruta, uid.slice(0, 3).toUpperCase(), opts.cups ?? false) && ownLeague(f.ruta),
+    (f) =>
+      f.tabla === tabla &&
+      inScope(f.ruta, uid.slice(0, 3).toUpperCase(), opts.cups ?? false) &&
+      ownLeague(f.ruta) &&
+      inSeason(f.ruta, season),
   );
   const read = await Promise.all(
     files.map(async (f) =>
@@ -219,6 +227,29 @@ export const getClubContext = cache(async (uid: string): Promise<ArchiveResult<C
     return failure(cause);
   }
 });
+
+/** Temporadas en que el club tiene partidos de su liga de hoy, de la más nueva a la más vieja; siempre
+ * la en curso. shortcut: las temporadas en que jugó otra categoría no se listan; hace falta buscarlo en
+ * todas las ligas del país, temporada por temporada, y leer cada interfaz con esa liga. */
+export async function listSeasons(uid: string): Promise<number[]> {
+  const years = new Set([SEASON]);
+  const ctx = await getClubContext(uid);
+  const league = ctx.ok ? (ctx.data?.league ?? null) : null;
+  if (ctx.ok && ctx.data && league !== null) {
+    const mine = nameMatcher(ctx.data.names);
+    const past = (await getManifest()).archivos.filter(
+      (f) => f.tabla === 'league_result' && leagueOf(f.ruta) === league && !inSeason(f.ruta, SEASON),
+    );
+    await Promise.all(
+      past.map(async (f) => {
+        const rows = await readTable(f.ruta, resultClubsSchema);
+        const year = /temporada=(d{4})/.exec(f.ruta)?.[1];
+        if (year && rows.some((r) => mine(r.home_team) || mine(r.away_team))) years.add(Number(year));
+      }),
+    );
+  }
+  return [...years].filter((y) => y <= SEASON).toSorted((a, b) => b - a);
+}
 
 /** Clubes con datos en un país, con su liga, ordenados por liga y nombre. */
 export async function listClubs(country = 'ARG'): Promise<ArchiveResult<ClubLink[]>> {

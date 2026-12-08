@@ -14,6 +14,8 @@ import { ThemeToggle } from './theme-toggle';
 interface SiteHeaderProps {
   teamMark: React.ReactNode;
   systemMark: React.ReactNode;
+  /** Selector de temporada, el mismo para todos los clubes. */
+  seasonPicker?: React.ReactNode;
 }
 
 const UNDERLINE_SPRING = { type: 'spring', stiffness: 420, damping: 36 } as const;
@@ -23,7 +25,7 @@ const UNDERLINE_SPRING = { type: 'spring', stiffness: 420, damping: 36 } as cons
  * pestañas con `layoutId`. La última actualización y el estado de la fuente se muestran solo en
  * Actualizar (pedido del dueño, 28-oct).
  */
-export function SiteHeader({ teamMark, systemMark }: SiteHeaderProps) {
+export function SiteHeader({ teamMark, systemMark, seasonPicker }: SiteHeaderProps) {
   const pathname = usePathname();
   const [compact, setCompact] = useState(false);
   // Sin equipo elegido no hay header: la portada y el selector llevan su propia barra (LandingBar).
@@ -84,6 +86,7 @@ export function SiteHeader({ teamMark, systemMark }: SiteHeaderProps) {
         </nav>
 
         <div className="site-header__side site-header__side--end">
+          {seasonPicker}
           <Link href="/" className="focus-ring rounded-md">
             {systemMark}
             <span className="sr-only">, ir a la portada</span>

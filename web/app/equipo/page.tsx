@@ -12,6 +12,7 @@ import { ErrorNotice } from '@/components/error-notice';
 import { Section } from '@/components/models/common';
 import { ProbabilityPanel } from '@/components/models/probability-panel';
 import { getStatTests } from '@/lib/data/models';
+import { getSelectedSeason } from '@/lib/selected-season';
 import { getSelectedTeam } from '@/lib/selected-team';
 import { SEASON } from '@/lib/season';
 
@@ -34,7 +35,7 @@ interface PageProps {
 }
 
 export default async function EquipoPage({ searchParams }: PageProps) {
-  const team = await getSelectedTeam();
+  const [team, season] = await Promise.all([getSelectedTeam(), getSelectedSeason()]);
   const raw = await searchParams;
   const params = searchSchema.parse({ conjunto: raw.conjunto, vista: raw.vista });
   const [matches, catalog, sets, windowValues, clubs, standings, tests] = await Promise.all([
@@ -56,7 +57,7 @@ export default async function EquipoPage({ searchParams }: PageProps) {
             <span className="title-trace">Equipo</span>
           </h1>
           <p className="mt-2 text-muted">
-            {team.name} {SEASON} · partidos oficiales · una categoría por vez
+            {team.name} {season} · partidos oficiales · una categoría por vez
           </p>
         </div>
         <ExcelDownloads team={team} />
@@ -65,6 +66,7 @@ export default async function EquipoPage({ searchParams }: PageProps) {
         <ErrorNotice code={failed.code} />
       ) : matches.ok && catalog.ok && sets.ok && windowValues.ok ? (
         <TeamTableView
+          season={season}
           teamName={team.name}
           matches={matches.data}
           catalog={catalog.data}

@@ -80,6 +80,9 @@ export function groupMatches(rows: readonly TeamMatchRow<number | string>[], vie
     case 'competicion':
       return groupBy(rows, (r) => [r.competitionCode, r.competitionName]);
     case 'acumulada':
-      return rows.length ? [{ key: 'todas', label: `Temporada ${String(SEASON)}`, rows: [...rows] }] : [];
+      // El año del primer partido: la temporada elegida (Brasil 2020 terminó en 2021).
+      return rows.length
+        ? [{ key: 'todas', label: `Temporada ${rows.map((r) => r.date).toSorted()[0]?.slice(0, 4) ?? String(SEASON)}`, rows: [...rows] }]
+        : [];
   }
 }

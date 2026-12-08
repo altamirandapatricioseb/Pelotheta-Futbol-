@@ -4,6 +4,8 @@ import { cookies } from 'next/headers';
 import { cache } from 'react';
 
 import { COUNTRIES, listClubs } from '@/lib/data/parquet';
+import { SEASON } from '@/lib/season';
+import { getSelectedSeason } from '@/lib/selected-season';
 import { BOCA_UID, CLUB_UID_RE, TEAM_COOKIE } from '@/lib/team-cookie';
 
 export interface SelectedTeam {
@@ -17,11 +19,12 @@ export interface SelectedTeam {
 
 export const BOCA: SelectedTeam = { uid: BOCA_UID, name: 'Boca Juniors', country: 'Argentina', isBoca: true };
 
-/** El equipo elegido en el selector (cookie), con su nombre del archivo abierto. */
+/** El equipo elegido en el selector (cookie), con su nombre del archivo abierto. En una temporada pasada
+ * Boca también lee el archivo abierto: Supabase guarda solo la en curso. */
 export const getSelectedTeam = cache(async (): Promise<SelectedTeam> => {
   const raw = (await cookies()).get(TEAM_COOKIE)?.value;
-  if (!raw || raw === BOCA_UID || !CLUB_UID_RE.test(raw)) return BOCA;
-  return teamFromUid(raw);
+  const team = !raw || raw === BOCA_UID || !CLUB_UID_RE.test(raw) ? BOCA : await teamFromUid(raw);
+  return team.isBoca && (await getSelectedSeason()) !== SEASON ? { ...team, isBoca: false } : team;
 });
 
 /** El club de un id estable (`bra-flamengo`); Boca si el archivo no lo conoce. */

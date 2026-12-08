@@ -9,6 +9,7 @@ import { PlayerMasterView } from '@/components/players/player-master';
 import { getCatalog, getStatSets } from '@/lib/data/catalog';
 import { getClubPlayerData, getCompetitions, getLeagueName, getPlayerMaster } from '@/lib/data/players';
 import { ErrorNotice } from '@/components/error-notice';
+import { getSelectedSeason } from '@/lib/selected-season';
 import { getSelectedTeam } from '@/lib/selected-team';
 import { SEASON } from '@/lib/season';
 import { leagueLabel } from '@/lib/stats/player-match';
@@ -43,7 +44,7 @@ interface PageProps {
 }
 
 export default async function JugadoresPage({ searchParams }: PageProps) {
-  const team = await getSelectedTeam();
+  const [team, season] = await Promise.all([getSelectedTeam(), getSelectedSeason()]);
   const raw = await searchParams;
   const params = searchSchema.parse({
     comp: typeof raw.comp === 'string' ? raw.comp : 'todas',
@@ -80,7 +81,7 @@ export default async function JugadoresPage({ searchParams }: PageProps) {
             <span className="title-trace">Jugadores</span>
           </h1>
           <p className="mt-2 text-muted">
-            {team.name} {SEASON} · partidos oficiales · una categoría por vez
+            {team.name} {season} · partidos oficiales · una categoría por vez
           </p>
         </div>
         <ExcelDownloads team={team} />
@@ -102,6 +103,7 @@ export default async function JugadoresPage({ searchParams }: PageProps) {
         <ErrorNotice code={failed.code} />
       ) : players.ok && catalog.ok && sets.ok && players.data.length > 0 ? (
         <PlayerMasterView
+          season={season}
           key={params.comp}
           players={players.data}
           catalog={catalog.data}

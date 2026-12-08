@@ -8,7 +8,7 @@ import { loadClub } from '@/lib/data/archive/team';
 import { getCatalog, numericStats } from '@/lib/data/catalog';
 import { getClubContext, LEAGUE_NAMES, nameMatcher } from '@/lib/data/parquet';
 import { getTeamMatches } from '@/lib/data/team';
-import { SEASON } from '@/lib/season';
+import { getSelectedSeason } from '@/lib/selected-season';
 import type { SelectedTeam } from '@/lib/selected-team';
 import type { PlayerRow, TeamMatchRow } from '@/lib/stats/catalog';
 import {
@@ -95,10 +95,10 @@ async function sidesByDate(team: SelectedTeam, matches: readonly TeamMatchRow[])
 
 /** L de la temporada en curso (partidos de la liga del club) y x de la tabla anual. */
 async function leagueRates(team: SelectedTeam): Promise<LeagueRates> {
-  const club = await loadClub(team.uid);
+  const [club, season] = await Promise.all([loadClub(team.uid), getSelectedSeason()]);
   if (!club) return DEFAULT_RATES;
   const games = club.results.flatMap(({ row, league }) =>
-    league === club.ctx.league && row.match_date >= String(SEASON) && row.home_goals !== null && row.away_goals !== null
+    league === club.ctx.league && row.match_date >= String(season) && row.home_goals !== null && row.away_goals !== null
       ? [{ homeGoals: row.home_goals, awayGoals: row.away_goals }]
       : [],
   );

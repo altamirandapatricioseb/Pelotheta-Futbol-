@@ -1,11 +1,15 @@
 import type { Metadata } from 'next';
+import { Suspense } from 'react';
 import { Montserrat, Noto_Sans } from 'next/font/google';
 import { cookies } from 'next/headers';
 import Link from 'next/link';
 
 import { SystemMark, TeamMark } from '@/components/header/brand-marks';
+import { SeasonPicker } from '@/components/header/season-picker';
 import { SiteHeader } from '@/components/header/site-header';
 import { MotionProvider } from '@/components/motion-provider';
+import { listSeasons } from '@/lib/data/parquet';
+import { getSelectedSeason } from '@/lib/selected-season';
 import { getSelectedTeam } from '@/lib/selected-team';
 import { THEME_COOKIE } from '@/lib/theme';
 import { siteDescription, SYSTEM_NAME } from '@/config/brand';
@@ -56,6 +60,8 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   const saved = (await cookies()).get(THEME_COOKIE)?.value;
   const theme = saved === 'dark' || saved === 'light' ? saved : undefined;
   const team = await getSelectedTeam();
+  // Sin el archivo (caído), el selector no aparece: queda la temporada en curso.
+  const [seasons, season] = await Promise.all([listSeasons(team.uid).catch(() => []), getSelectedSeason()]);
   return (
     <html lang="es-AR" className={`${montserrat.variable} ${greek.variable}`} data-theme={theme}>
       <body className="antialiased">
@@ -63,7 +69,15 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
           Saltar al contenido
         </a>
         <MotionProvider>
-          <SiteHeader teamMark={<TeamMark name={team.name} />} systemMark={<SystemMark />} />
+          <SiteHeader
+            teamMark={<TeamMark name={team.name} />}
+            systemMark={<SystemMark />}
+            seasonPicker={
+              <Suspense>
+                <SeasonPicker seasons={seasons} selected={season} />
+              </Suspense>
+            }
+          />
           <main id="contenido" className="page" tabIndex={-1}>
             {children}
           </main>

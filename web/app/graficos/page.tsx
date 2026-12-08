@@ -4,6 +4,7 @@ import { Landing } from '@/components/charts/landing';
 import { getChartCatalog } from '@/lib/data/charts';
 import { getLandingData } from '@/lib/data/landing';
 import { ErrorNotice } from '@/components/error-notice';
+import { getSelectedSeason } from '@/lib/selected-season';
 import { getSelectedTeam } from '@/lib/selected-team';
 import { SEASON } from '@/lib/season';
 
@@ -12,7 +13,7 @@ export const metadata: Metadata = {
 };
 
 export default async function Page() {
-  const team = await getSelectedTeam();
+  const [team, season] = await Promise.all([getSelectedTeam(), getSelectedSeason()]);
   const [data, charts] = await Promise.all([
     getLandingData(team),
     getChartCatalog(team.isBoca ? undefined : team.name),
@@ -21,5 +22,5 @@ export default async function Page() {
   if (!data || !charts.ok) {
     return <ErrorNotice code={team.isBoca || !charts.ok ? 'PEL-DB-001' : 'PEL-ARC-001'} />;
   }
-  return <Landing data={data} charts={charts.data} />;
+  return <Landing data={data} charts={charts.data} season={season} />;
 }

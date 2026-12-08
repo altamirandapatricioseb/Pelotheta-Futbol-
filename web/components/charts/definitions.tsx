@@ -1562,20 +1562,23 @@ export const CHARTS: Record<string, ChartRender> = {
     const previous = cumulative(data.previousSeason.map((p) => p.points));
     const n = Math.max(current.length, previous.length);
     if (!previous.length) return { empty: 'No se cargó la temporada anterior.' };
+    // Los años salen de los partidos: la temporada elegida en el selector y la anterior.
+    const before = Number(data.previousSeason[0]?.date.slice(0, 4) ?? SEASON - 1);
+    const [now, then] = [String(before + 1), String(before)];
     const labels = Array.from({ length: n }, (_, i) => String(i + 1));
     return {
       node: (
         <LineChart
           labels={labels}
           series={[
-            { id: 'actual', label: String(SEASON), slot: 1, values: labels.map((_, i) => current[i] ?? null) },
-            { id: 'anterior', label: String(SEASON - 1), slot: 2, values: labels.map((_, i) => previous[i] ?? null) },
+            { id: 'actual', label: now, slot: 1, values: labels.map((_, i) => current[i] ?? null) },
+            { id: 'anterior', label: then, slot: 2, values: labels.map((_, i) => previous[i] ?? null) },
           ]}
-          label={`Puntos acumulados en la liga por partido jugado: ${String(SEASON)} contra ${String(SEASON - 1)}`}
+          label={`Puntos acumulados en la liga por partido jugado: ${now} contra ${then}`}
         />
       ),
       table: {
-        head: ['Partido de liga', String(SEASON), String(SEASON - 1)],
+        head: ['Partido de liga', now, then],
         rows: labels.map((l, i) => [l, current[i] ?? null, previous[i] ?? null]),
       },
     };

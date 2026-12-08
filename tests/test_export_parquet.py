@@ -233,7 +233,7 @@ def test_a_game_supabase_has_from_another_source_is_not_added_again() -> None:
 def test_the_liga_profesional_takes_from_promiedos_only_what_supabase_lacks(monkeypatch) -> None:
     from pipeline import league_promiedos as lpr
 
-    views = ("league_standing", "league_leader", "league_result", "league_player_line", "league_team_match")
+    views = ("league_standing", "league_leader", *ex.FOCUS_NAMES)
     monkeypatch.setattr(lpr, "collect", lambda *_, **__: {v: [{"team_name": "A"}] for v in views})
     monkeypatch.setattr(ex, "LEAGUE_ERRORS", [])
     out = ex.league_promiedos_rows()
@@ -293,3 +293,22 @@ def test_every_phase_ends_before_the_workflow_timeout() -> None:
     workflow = Path(".github/workflows/export.yml").read_text("utf-8")
     timeout = int(re.search(r"timeout-minutes: (\d+)", workflow).group(1))
     assert max(ex.PHASE_END_MINUTES.values()) + 30 <= timeout  # margen para Supabase, escribir y subir
+
+
+def test_the_private_match_tables_of_bzzoiro_go_out_tagged_with_their_league(monkeypatch) -> None:
+    from pipeline import league_players as lp
+    from sources import bzzoiro as bz
+
+    def collect(*_: Any, extras: dict[str, list[dict[str, Any]]], **__: Any) -> list[dict[str, Any]]:
+        extras["league_match_momentum"] = [{"minute": 1, "value": 40.0}]
+        return []
+
+    monkeypatch.setenv("BZZOIRO_API_KEY", "x")
+    monkeypatch.setattr(bz, "LEAGUES", {"ecu-serie-a": 1})
+    monkeypatch.setattr(lp, "collect", collect)
+    monkeypatch.setattr(lp, "profiles", lambda raw, season: [])
+    out = ex.league_player_rows()
+    assert out["league_match_momentum"] == [
+        {"minute": 1, "value": 40.0, "country_code": "ECU", "competition_uid": "ecu-serie-a"}
+    ]
+    assert {"league_match_momentum", "league_match_shot", "league_team_match_adv"} <= ex.EXPORT_ONLY_VIEWS

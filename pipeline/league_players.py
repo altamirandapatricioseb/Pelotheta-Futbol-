@@ -13,6 +13,7 @@ resultado propio y se publican (la licencia de Bzzoiro permite publicar derivado
 
 from __future__ import annotations
 
+import json
 from collections import Counter, defaultdict
 from typing import Any
 
@@ -71,6 +72,56 @@ CATALOG_SUMS = {
     "salidas_exitosas": "accurate_keeper_sweeper",
     "centros_atrapados": "good_high_claim",
 }
+# Además de KEY_STATS, el promedio cada 90 de todos los campos que la web traduce al catálogo (RAW_KEYS de
+# web/lib/stats/player-match.ts): sin token, el perfil público es lo único que tienen comparar, ojeador y
+# alternativas. Sin percentil: solo el promedio propio, para todas las posiciones.
+EXTRA_PER90 = (
+    "goal_assist",
+    "total_shots",
+    "shots_on_target",
+    "fouls",
+    "was_fouled",
+    "yellow_card",
+    "red_card",
+    "goals_conceded",
+    "total_cross",
+    "accurate_cross",
+    "challenge_lost",
+    "duel_lost",
+    "total_tackle",
+    "big_chance_created",
+    "big_chance_missed",
+    "blocked_scoring_attempt",
+    "hit_woodwork",
+    "total_long_balls",
+    "accurate_long_balls",
+    "total_pass",
+    "total_contest",
+    "outfielder_block",
+    "aerial_lost",
+    "total_clearance",
+    "clearance_off_line",
+    "last_man_tackle",
+    "punches",
+    "high_claims",
+    "good_high_claim",
+    "total_keeper_sweeper",
+    "accurate_keeper_sweeper",
+    "saved_shots_from_inside_the_box",
+    "error_lead_to_a_goal",
+    "error_lead_to_a_shot",
+    "ball_carries_count",
+    "total_ball_carries_distance",
+    "total_progressive_ball_carries_distance",
+    "total_progression",
+    "total_opposition_half_passes",
+    "accurate_opposition_half_passes",
+    "unsuccessful_touch",
+    "expected_goals_on_target",
+    "dispossessed",
+    "touches",
+    "total_offside",
+)
 GOALKEEPER_STATS = {"saves", "goals_prevented", "accurate_pass"}
 OUTFIELD_STATS = set(KEY_STATS) - {"saves", "goals_prevented"}
 
@@ -81,12 +132,15 @@ def collect(
     season_year: int,
     max_new: int | None = None,
     report: dict[str, int] | None = None,
+    extras: dict[str, list[dict[str, Any]]] | None = None,
+    league_uid: str = "",
 ) -> list[dict[str, Any]]:
     """Filas crudas jugador × partido de los partidos terminados de la temporada.
 
     `max_new`: tope de consultas nuevas (las que no están en caché) en esta corrida; los partidos que
     no entran se piden en la próxima (la caché se guarda entre corridas). `report` recibe partidos,
-    pendientes y consultas nuevas, para la cobertura."""
+    pendientes y consultas nuevas, para la cobertura. Con `extras` (y `league_uid`) suma ahí las tablas
+    privadas del partido (`collect_extras`) con lo que sobre del tope."""
     events: list[bz.LeagueEvent] = []
     offset = 0
     while True:
@@ -116,11 +170,91 @@ def collect(
         stats = client.get(f"/api/v2/events/{e.event_id}/player-stats/", cache_key=f"ps_{e.event_id}")
         lineups = client.get(f"/api/v2/events/{e.event_id}/lineups/", cache_key=f"lu_{e.event_id}")
         date = e.kickoff.date().isoformat()
-        for row in bz.parse_all_player_stats(stats, lineups):
-            rows.append({"event_id": e.event_id, "match_date": date, "season_year": season_year, **row})
+        game = [
+            {"event_id": e.event_id, "match_date": date, "season_year": season_year, **row}
+            for row in bz.parse_all_player_stats(stats, lineups)
+        ]
+        rows += bz.blank_unrecorded(game)
+    if extras is not None:
+        left = None if max_new is None else max_new - new
+        new += collect_extras(client, events, league_uid, season_year, extras, left, report)
     if report is not None:
         report.update({"partidos": len(events), "pendientes": pending, "consultas_nuevas": new})
     return rows
+
+
+def _cached(client: bz.BzzoiroClient, key: str) -> bool:
+    return (client.cache_dir / f"{key}.json").exists()
+
+
+def collect_extras(
+    client: bz.BzzoiroClient,
+    events: list[bz.LeagueEvent],
+    league_uid: str,
+    season_year: int,
+    out: dict[str, list[dict[str, Any]]],
+    max_new: int | None,
+    report: dict[str, int] | None = None,
+) -> int:
+    """Tablas privadas de cada partido, en `out`: estadísticas de equipo, remates y momentum (`/stats/`, una
+    consulta por partido, en todas las ligas) y, donde no hay Promiedos, resultados, contexto, incidencias
+    (`/incidents/`) y planteles (`/teams/{id}/squad/`, uno por club y por mes). Los más recientes primero;
+    lo que no entra en el tope queda para la próxima corrida. Devuelve cuántas consultas nuevas hizo."""
+    from datetime import date
+
+    new = pending = 0
+    no_open = league_uid in bz.NO_OPEN_EVENTS
+
+    def fetch(path: str, key: str) -> dict[str, Any] | None:
+        nonlocal new, pending
+        if not _cached(client, key):
+            if max_new is not None and new >= max_new:
+                pending += 1
+                return None
+            new += 1
+        return client.get(path, cache_key=key)
+
+    def lineup(e: bz.LeagueEvent) -> dict[str, Any]:
+        # Solo de caché: la alineación la pide `collect` y acá no se gasta otra consulta.
+        try:
+            data = json.loads((client.cache_dir / f"lu_{e.event_id}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    recent = sorted(events, key=lambda e: e.kickoff, reverse=True)
+    for e in recent:
+        names = {pid: who[0] for pid, who in bz.lineup_people(lineup(e)).items()}
+        payload = fetch(f"/api/v2/events/{e.event_id}/stats/", f"st_{e.event_id}")
+        if payload is not None:
+            for view, rows in bz.stats_rows(payload, e, league_uid, names).items():
+                out.setdefault(view, []).extend(rows)
+    if no_open:
+        for e in recent:
+            if (result := bz.result_row(e, league_uid, season_year)) is not None:
+                out.setdefault("league_result", []).append(result)
+            out.setdefault("league_match_info", []).append(bz.info_row(e, league_uid, lineup(e)))
+            names = {pid: who[0] for pid, who in bz.lineup_people(lineup(e)).items()}
+            payload = fetch(f"/api/v2/events/{e.event_id}/incidents/", f"in_{e.event_id}")
+            if payload is not None:
+                out.setdefault("league_match_event", []).extend(
+                    bz.incident_rows(payload, e, league_uid, names)
+                )
+        today = date.today()
+        clubs = {
+            e.data[f"{side}_team_id"]: getattr(e, side)
+            for e in recent
+            for side in ("home", "away")
+            if e.data.get(f"{side}_team_id")
+        }
+        for team_id, club in clubs.items():
+            # La clave lleva el mes: el plantel (dorsal, edad) se renueva una vez por mes.
+            payload = fetch(f"/api/v2/teams/{team_id}/squad/", f"sq_{team_id}_{today:%Y-%m}")
+            if payload is not None:
+                out.setdefault("league_squad", []).extend(bz.squad_rows(payload, club, today))
+    if report is not None:
+        report["pendientes_extra"] = pending
+    return new
 
 
 def collect_from_env(season_year: int, warnings: list[str]) -> list[dict[str, Any]]:
@@ -190,11 +324,16 @@ def profiles(rows: list[dict[str, Any]], season_year: int) -> list[dict[str, Any
         position = Counter(g.get("position") for g in games if g.get("position")).most_common(1)
         last = max(games, key=lambda g: g["match_date"])
         per90 = {}
-        for stat in KEY_STATS:
+        for stat in (*KEY_STATS, *EXTRA_PER90, "rating"):
             # Solo partidos que traen la estadística: el faltante no cuenta como 0.
             with_stat = [g for g in games if g.get(stat) is not None]
             mins = sum(g.get("minutes_played") or 0 for g in with_stat)
-            per90[stat] = sum(g[stat] for g in with_stat) / mins * 90 if mins else None
+            if stat == "rating":  # la nota es un promedio pesado por minutos, no un conteo cada 90
+                per90[stat] = (
+                    sum(g[stat] * (g.get("minutes_played") or 0) for g in with_stat) / mins if mins else None
+                )
+            else:
+                per90[stat] = sum(g[stat] for g in with_stat) / mins * 90 if mins else None
         players.append(
             {
                 "player_id": str(player_id),
@@ -218,5 +357,31 @@ def profiles(rows: list[dict[str, Any]], season_year: int) -> list[dict[str, Any
             row[f"pct_{stat}"] = None if value is None else round(percentile(value, reference, higher))
             # El promedio cada 90 también es un resultado propio: el crudo por partido no sale.
             row[f"per90_{stat}"] = None if value is None else round(value, 2)
+        for stat in (*EXTRA_PER90, "rating"):
+            value = p["per90"][stat]
+            row[f"per90_{stat}"] = None if value is None else round(value, 2)
         out.append(row)
     return sorted(out, key=lambda r: (r["team_name"], r["player_name"]))
+
+
+def new_games(rows: list[dict[str, Any]], existing: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Resultados de Bzzoiro que ninguna otra fuente trae (misma liga, mismos clubes, fecha ±1 día): así la
+    misma fecha no aparece dos veces cuando Wikipedia ya la publica. Nombres ya unificados."""
+    from datetime import date, timedelta
+
+    def days(r: dict[str, Any]) -> list[str]:
+        d = date.fromisoformat(str(r["match_date"])[:10])
+        return [(d + timedelta(days=k)).isoformat() for k in (-1, 0, 1)]
+
+    seen = {
+        (r.get("competition_uid"), day, r.get("home_team"), r.get("away_team"))
+        for r in existing
+        if r.get("match_date")
+        for day in days(r)
+    }
+    return [
+        r
+        for r in rows
+        if (r.get("competition_uid"), str(r["match_date"])[:10], r.get("home_team"), r.get("away_team"))
+        not in seen
+    ]

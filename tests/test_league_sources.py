@@ -395,7 +395,14 @@ def test_promiedos_player_lines_for_both_teams() -> None:
         },
     }
     rows = {r["player_name"]: r for r in pd.parse_player_lines(game)}
-    assert set(rows) == {"Ana Gol", "Bea Pase", "Cai Sale", "Dan Entra"}  # el suplente que no entró no está
+    assert set(rows) == {"Ana Gol", "Bea Pase", "Cai Sale", "Dan Entra", "Nadie"}
+    # El suplente que no entró va con 0 minutos y sin entrada ni salida («No entró» en la ficha).
+    assert (rows["Nadie"]["minutes_played"], rows["Nadie"]["minute_in"], rows["Nadie"]["minute_out"]) == (
+        0,
+        None,
+        None,
+    )
+    assert (rows["Dan Entra"]["minute_in"], rows["Dan Entra"]["minute_out"]) == (60, 90)
     assert (rows["Ana Gol"]["goals"], rows["Bea Pase"]["goal_assist"], rows["Bea Pase"]["red_card"]) == (
         1,
         1,

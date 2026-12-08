@@ -43,7 +43,9 @@ class FakePages:
     def __init__(self, pages: dict[str, list[Any]]) -> None:
         self.pages = pages
 
-    def get(self, url: str, params: dict[str, str], use_cache: bool = True) -> SimpleNamespace:
+    def get(self, url: str, params: dict[str, str] | None = None, use_cache: bool = True) -> SimpleNamespace:
+        if params is None:  # el artículo de Wikipedia con ciudad y estadio de los clubes: vacío
+            return SimpleNamespace(text=lambda: "")
         chunks = self.pages.get(url.rsplit("/", 1)[-1], [[]])
         page = int(params["page"])
         body = chunks[page - 1] if page <= len(chunks) else {"code": "rest_post_invalid_page_number"}
@@ -342,15 +344,18 @@ def test_scoutingstats_skips_a_bad_page_and_reads_cached_pages_past_the_cap(monk
 
         def get(self, url: str, use_cache: bool = True) -> SimpleNamespace:
             mid = url.rsplit("/", 1)[1]
-            return SimpleNamespace(text=lambda: mid, url=f"{ss.BASE_URL}/liga-x/{mid}", from_cache=True)
+            return SimpleNamespace(
+                text=lambda: mid, url=f"{ss.BASE_URL}/liga-x/{mid}", from_cache=True, status=200
+            )
 
     def parse(text: str) -> dict[str, Any]:
         if text == "1":
             raise ValueError("startDate roto")
         return {"kickoff": datetime(2026, 5, 1, tzinfo=UTC), "players": [{"player_name": "J"}]}
 
-    monkeypatch.setattr(ss, "club_match_paths", lambda html: ["/club/1/matches"])
-    monkeypatch.setattr(ss, "match_ids", lambda html: [1, 2])
+    monkeypatch.setattr(ss, "league_rounds", lambda html: [])
+    monkeypatch.setattr(ss, "round_matches", lambda html: [(1, "A", "B", True), (2, "C", "D", True)])
+    monkeypatch.setattr(ss, "match_url", lambda slug, home, away, mid: f"{ss.BASE_URL}/{slug}/{mid}")
     monkeypatch.setattr(ss, "parse_league_match", parse)
     monkeypatch.setattr(ls, "slug_of", lambda url: "liga-x")
     # max_new=0: todo está en caché, así que el tope no frena nada; la página 1 rota se saltea sola

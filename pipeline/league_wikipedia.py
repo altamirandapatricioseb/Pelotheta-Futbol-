@@ -3,22 +3,28 @@
 Hoy Bolivia y Ecuador. La tabla es cálculo propio sobre los resultados y suma todas las fases del
 torneo (3 puntos por victoria; desempate por puntos, victorias, diferencia y goles): si la liga
 descuenta puntos por sanción, no se refleja.
-Wikipedia es CC BY-SA: todo esto es público con la cita.
+De las mismas páginas salen la ficha de cada partido (`league_match_info`: estadio, hora, árbitro donde
+lo publica, ciudad y capacidad del estadio del club, y el clima de Open-Meteo), los próximos partidos y
+los goleadores y asistidores. Wikipedia es CC BY-SA: todo esto es público con la cita.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from collections import Counter, defaultdict
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
 from pipeline import league_situations
 from pipeline.models import LeagueResultRecord, StandingRecord
+from sources import openmeteo as om
 from sources import sportspress as sp
 from sources import wikipedia_league as wl
 from sources.http_client import FetchError, PoliteClient, RetryableFetchError
+from sources.promiedos import stadium_words
 
 # Liga del sistema → artículos de cada temporada en Wikipedia en español (fase, título). Perú tiene
 # un artículo por torneo (6b); su tabla oficial sale de EN_TABLES y acá no se calcula.
@@ -40,6 +46,9 @@ EN_TABLES = {
     "bra-serie-b": "{year} Campeonato Brasileiro Série B",
 }
 ERRORS = (FetchError, RetryableFetchError, ValueError)
+# Hora de cada país (ninguno cambia la hora en verano) y su código ISO para ubicar la ciudad.
+UTC_OFFSETS = {"bol": -4, "ecu": -5, "per": -5, "ven": -4, "bra": -3}
+ISO = {"bol": "BO", "ecu": "EC", "per": "PE", "ven": "VE", "bra": "BR"}
 
 
 def _key(name: str) -> str:
@@ -96,14 +105,114 @@ def standings(games: list[LeagueResultRecord], season_year: int, table_name: str
     ]
 
 
+def _club_of(venue: str | None, home: str, clubs: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """El club de la tabla de equipos dueño del estadio donde se jugó (o el local si no dice dónde)."""
+    want = stadium_words(venue)
+    for club in clubs.values():
+        have = stadium_words(club.get("stadium"))
+        if want and have and (want <= have or have <= want):
+            return club
+    if want:
+        return None  # se jugó en una cancha que la tabla no tiene: sin ciudad antes que una falsa
+    words = set(_key(home).split("-"))
+    found = [c for name, c in clubs.items() if words & set(_key(name).split("-"))]
+    return found[0] if len(found) == 1 else None
+
+
+def _kickoff_utc(day: date, hour: str | None, uid: str) -> datetime | None:
+    if hour is None or uid[:3] not in UTC_OFFSETS:
+        return None
+    local = datetime.fromisoformat(f"{day.isoformat()}T{hour}").replace(
+        tzinfo=timezone(timedelta(hours=UTC_OFFSETS[uid[:3]]))
+    )
+    return local.astimezone(UTC)
+
+
+def match_info(
+    g: wl.WikiGame,
+    record: LeagueResultRecord,
+    clubs: dict[str, dict[str, Any]],
+    uid: str,
+    weather: om.OpenMeteoClient | None,
+) -> dict[str, Any]:
+    """Ficha del partido con lo que publica la página; lo demás queda None (Wikipedia no da DT por
+    partido, formaciones ni marcador al descanso)."""
+    club = _club_of(g.venue, g.home_team, clubs)
+    row: dict[str, Any] = {
+        "ext_id": record.ext_id,
+        "match_date": record.match_date.isoformat(),
+        "home_team": record.home_team,
+        "away_team": record.away_team,
+        "kickoff": g.kickoff,
+        "stadium": g.venue or (club or {}).get("stadium"),
+        "capacity": (club or {}).get("capacity"),
+        "city": (club or {}).get("city"),
+        "referee": g.referee,
+        **dict.fromkeys(("home_coach", "away_coach", "home_formation", "away_formation")),
+        **dict.fromkeys(("ht_home_goals", "ht_away_goals", "extra_time", "pen_home", "pen_away")),
+        "temperature_c": None,
+        "rain_mm": None,
+        "source": record.source,
+    }
+    when = _kickoff_utc(g.match_date, g.kickoff, uid)
+    if weather is not None and when is not None and row["city"]:
+        # Sin tiempo o sin red el cliente solo sirve la caché: la ficha sale sin clima.
+        with contextlib.suppress(om.OpenMeteoError):
+            place = weather.place(row["city"], ISO.get(uid[:3]))
+            values = weather.weather(*place, when) if place else {}
+            row["temperature_c"] = values.get("temperature_c")
+            row["rain_mm"] = values.get("precipitation_mm")
+    return row
+
+
+def fixture_rows(
+    fixtures: list[wl.WikiFixture], names: dict[str, str], uid: str, season_year: int, source: str
+) -> list[dict[str, Any]]:
+    """Próximos partidos con la forma de los de Promiedos (`league_fixture`)."""
+    offset = UTC_OFFSETS.get(uid[:3], -3)
+    sign = "-" if offset < 0 else "+"
+    return [
+        {
+            "source": source,
+            "ext_id": f"{source[:2]}-{uid}-{season_year}-{f.round}-{_key(f.home_team)}-{_key(f.away_team)}",
+            "kickoff_at": f"{f.match_date.isoformat()}T{f.kickoff or '00:00'}:00{sign}{abs(offset):02d}:00",
+            "match_date": f.match_date.isoformat(),
+            "stage": f"Fecha {f.round}" if f.round else None,
+            "home_team": names.get(f.home_team, f.home_team),
+            "away_team": names.get(f.away_team, f.away_team),
+        }
+        for f in fixtures
+    ]
+
+
+def leader_rows(
+    leaders: list[tuple[str, int, str, str, int]], names: dict[str, str], season_year: int
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "source": wl.SOURCE,
+            "season": season_year,
+            "stat": stat,
+            "rank": rank,
+            "player_name": player,
+            "team_name": names.get(team, team),
+            "value": float(value),
+        }
+        for stat, rank, player, team, value in leaders
+    ]
+
+
 def tables(
     games: list[wl.WikiGame],
     league_uid: str,
     season_year: int,
     phases: list[str | None] | None = None,
     source: str = wl.SOURCE,
+    clubs: dict[str, dict[str, Any]] | None = None,
+    weather: om.OpenMeteoClient | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """`phases`: el torneo de cada partido (Apertura, Clausura), alineado con `games`."""
+    """`phases`: el torneo de cada partido (Apertura, Clausura), alineado con `games`. `clubs`: ciudad,
+    estadio y capacidad de cada club (tabla de equipos participantes) para la ficha y el clima."""
     names = canonical_names(games)
     tags = phases or [None] * len(games)
     records = [
@@ -118,6 +227,7 @@ def tables(
             away_team=names[g.away_team],
             home_goals=g.home_goals,
             away_goals=g.away_goals,
+            referee=g.referee,
         )
         for g, ph in zip(games, tags, strict=True)
     ]
@@ -128,20 +238,39 @@ def tables(
         if official
         else [r.model_dump(mode="json") for r in standings(records, season_year, "Tabla acumulada")],
         "league_situation": league_situations.situations(records, season_year, minutes_known=False),
+        "league_match_info": [
+            match_info(g, r, clubs or {}, league_uid, weather) for g, r in zip(games, records, strict=True)
+        ],
     }
 
 
-def collect(client: PoliteClient, league_uid: str, season_year: int) -> dict[str, list[dict[str, Any]]]:
+def collect(
+    client: PoliteClient,
+    league_uid: str,
+    season_year: int,
+    weather: om.OpenMeteoClient | None = None,
+    today: date | None = None,
+) -> dict[str, list[dict[str, Any]]]:
     games: list[wl.WikiGame] = []
     phases: list[str | None] = []
+    fixtures: list[wl.WikiFixture] = []
+    clubs: dict[str, dict[str, Any]] = {}
+    leaders: list[tuple[str, int, str, str, int]] = []
     for phase, title in LEAGUES[league_uid]:
         path = title.format(year=season_year).replace(" ", "_")
-        found = wl.parse_games(
-            client.get(f"{wl.BASE_URL}/wiki/{quote(path)}?action=raw", use_cache=False).text(), season_year
-        )
+        text = client.get(f"{wl.BASE_URL}/wiki/{quote(path)}?action=raw", use_cache=False).text()
+        found = wl.parse_games(text, season_year)
         games += found
         phases += [phase] * len(found)
-    return tables(games, league_uid, season_year, phases)
+        fixtures += wl.parse_fixtures(text, season_year, today or date.today())
+        clubs = {**clubs, **wl.parse_clubs(text)}
+        # Con un artículo por torneo (Perú) vale el último que publica goleadores: el torneo en curso.
+        leaders = wl.parse_leaders(text) or leaders
+    out = tables(games, league_uid, season_year, phases, clubs=clubs, weather=weather)
+    names = canonical_names(games)
+    out["league_fixture"] = fixture_rows(fixtures, names, league_uid, season_year, wl.SOURCE)
+    out["league_leader"] = leader_rows(leaders, names, season_year)
+    return out
 
 
 def collect_tables(
@@ -174,7 +303,7 @@ SPORTSPRESS = {"ven-primera": sp.BASE_URL}
 
 
 def collect_sportspress(
-    client: PoliteClient, league_uid: str, season_year: int
+    client: PoliteClient, league_uid: str, season_year: int, weather: om.OpenMeteoClient | None = None
 ) -> dict[str, list[dict[str, Any]]]:
     base = SPORTSPRESS[league_uid]
 
@@ -205,5 +334,20 @@ def collect_sportspress(
         raise ValueError(f"SportsPress sin la temporada {season_year}")
     leagues = sp.phase_leagues(pages("leagues"), season_year)
     teams = {int(t["id"]): wl.clean(t["title"]["rendered"]) for t in pages("teams")}
-    found = sp.parse_events(pages("events", seasons=season), teams, leagues)
-    return tables([g for _, g in found], league_uid, season_year, [ph for ph, _ in found], source=sp.SOURCE)
+    venues = {int(v["id"]): wl.clean(str(v.get("name") or "")) for v in pages("venues")}
+    found = sp.parse_events(pages("events", seasons=season), teams, leagues, venues)
+    # Ciudad y estadio de cada club: el artículo en inglés de la temporada, ya bajado para la tabla oficial.
+    clubs: dict[str, dict[str, Any]] = {}
+    if league_uid in EN_TABLES:
+        title = EN_TABLES[league_uid].format(year=season_year).replace(" ", "_")
+        with contextlib.suppress(*ERRORS):
+            clubs = wl.parse_clubs(client.get(f"{wl.EN_BASE_URL}/wiki/{quote(title)}?action=raw").text())
+    return tables(
+        [g for _, g in found],
+        league_uid,
+        season_year,
+        [ph for ph, _ in found],
+        source=sp.SOURCE,
+        clubs=clubs,
+        weather=weather,
+    )

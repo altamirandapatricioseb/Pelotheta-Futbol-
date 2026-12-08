@@ -32,6 +32,7 @@ from pipeline.models import (
     LeagueLeaderRecord,
     LeagueResultRecord,
     LineupRecord,
+    MatchContextRecord,
     MatchRecord,
     MomentumRecord,
     PlayerRecord,
@@ -55,17 +56,24 @@ MINUTE_RE = re.compile(r"^(\d{1,3})'(?:\+(\d{1,2}))?$")
 # Códigos de evento de Promiedos. Se dedujeron conciliando eventos con el marcador final de
 # 34 partidos (Fase 0): 1 y 3 suman goles; 5 y 6 sacan al jugador; 17 solo aparece en tandas.
 # El 10 es el remate al palo (coincide uno a uno con los tiros «woodwork» de StrikerAPI) y se
-# guarda como 'otro' con detalle 'palo'. El 7 no se pudo identificar: 'otro' con el código.
+# guarda como 'otro' con detalle 'palo'. El 2 es el gol en contra: viene del lado que se beneficia
+# y nombra al jugador del otro equipo (cierra el marcador en los 41 casos de la caché). El 7 es el
+# penal errado en juego (Véliz, Rosario Central-Atlético Tucumán, minuto 11). El 8 es un gol anulado
+# con el mismo formato que el del VAR.
 EVENT_TYPES: dict[int, EventType] = {
     1: "gol",
+    2: "gol_en_contra",
     3: "penal_convertido",
     4: "amarilla",
     5: "segunda_amarilla",
     6: "roja",
+    7: "penal_fallado",
+    8: "var",
     9: "var",
     15: "cambio",
     17: "penal_fallado",
 }
+OWN_GOAL = 2
 SENDING_OFF = {"segunda_amarilla", "roja"}
 WOODWORK = 10
 # Motivo de baja en Promiedos -> motivo interno.
@@ -131,6 +139,8 @@ class ParsedGame:
     shots: list[ShotRecord] = field(default_factory=list)
     absences: list[AbsenceRecord] = field(default_factory=list)
     momentum: list[MomentumRecord] = field(default_factory=list)
+    # DT y estadio de Promiedos: respaldo de ELNINE (bloqueado por Cloudflare desde el 2-nov).
+    context: MatchContextRecord | None = None
 
 
 # --- utilidades -------------------------------------------------------------------------
@@ -240,9 +250,27 @@ def _stat_value(text: str) -> float | None:
 # --- partido ----------------------------------------------------------------------------
 
 
+def _shirt(value: object) -> int | None:
+    return value if isinstance(value, int) and 0 <= value <= 99 else None
+
+
+# Por jugador: qué suma cada evento en su fila (el gol en contra va al equipo del jugador).
+LINE_STATS: dict[str, str] = {
+    "gol": "goals",
+    "penal_convertido": "goals",
+    "gol_en_contra": "own_goals",
+    "penal_fallado": "penalty_missed",
+    "amarilla": "yellow_card",
+    "segunda_amarilla": "red_card",
+    "roja": "red_card",
+}
+
+
 def parse_player_lines(game: dict[str, Any]) -> list[dict[str, Any]]:
-    """Una fila por jugador que jugó, de los dos equipos (etapa 6): titular, minutos, goles,
-    asistencias y tarjetas, desde la alineación y los eventos. Promiedos permite compartirlo."""
+    """Una fila por jugador convocado de los dos equipos (etapa 6): titular, minutos con entrada y salida,
+    dorsal, capitán, goles (de penal y en contra), asistencias, penales errados, palos y tarjetas, desde
+    la alineación y los eventos. El suplente que no entró va con 0 minutos y sin entrada. Promiedos
+    permite compartirlo."""
     teams = (game.get("teams") or [])[:2]
     stages = game.get("events") or []
     end_minute = 120 if any(s.get("name") == "Suplementario" for s in stages) else 90
@@ -250,6 +278,11 @@ def parse_player_lines(game: dict[str, Any]) -> list[dict[str, Any]]:
     sub_out: dict[tuple[int, str], int] = {}
     sent_off: dict[tuple[int, str], int] = {}
     count: dict[tuple[int, str], dict[str, int]] = {}
+
+    def add(side: int, key: str, stat: str) -> None:
+        c = count.setdefault((side, key), {})
+        c[stat] = c.get(stat, 0) + 1
+
     for stage in stages:
         if stage.get("is_penalties_stage"):
             continue  # la tanda no suma goles ni minutos
@@ -258,8 +291,14 @@ def parse_player_lines(game: dict[str, Any]) -> list[dict[str, Any]]:
                 kind = EVENT_TYPES.get(ev.get("type"), "otro")
                 texts = [player_key(t) for t in ev.get("texts") or []]
                 side = ev.get("team")
-                if kind in ("var", "otro") or not texts or side not in (1, 2):
+                if kind == "var" or not texts or not texts[0] or side not in (1, 2):
                     continue
+                if ev.get("type") == WOODWORK:
+                    add(side, texts[0], "hit_woodwork")
+                if kind == "otro":
+                    continue
+                if kind == "gol_en_contra":
+                    side = 3 - side
                 minute, _ = parse_minute(ev["time"])
                 main, related = texts[0], texts[1] if len(texts) > 1 else None
                 if kind == "cambio" and related:
@@ -267,14 +306,12 @@ def parse_player_lines(game: dict[str, Any]) -> list[dict[str, Any]]:
                     continue
                 if kind in SENDING_OFF:
                     sent_off[(side, main)] = minute
-                stat = {"gol": "goals", "penal_convertido": "goals", "amarilla": "yellow_card"}.get(kind)
-                stat = stat or ("red_card" if kind in SENDING_OFF else None)
-                if stat:
-                    c = count.setdefault((side, main), {})
-                    c[stat] = c.get(stat, 0) + 1
+                if kind in LINE_STATS:
+                    add(side, main, LINE_STATS[kind])
+                if kind == "penal_convertido":
+                    add(side, main, "penalty_goals")
                 if kind == "gol" and related:
-                    c = count.setdefault((side, related), {})
-                    c["goal_assist"] = c.get("goal_assist", 0) + 1
+                    add(side, related, "goal_assist")
     rows = []
     for lineup in ((game.get("players") or {}).get("lineups") or {}).get("teams") or []:
         side = lineup.get("team_num")
@@ -286,19 +323,26 @@ def parse_player_lines(game: dict[str, Any]) -> list[dict[str, Any]]:
                     continue
                 key = player_key(p["name"])
                 minute_in = 0 if started else sub_in.get((side, key))
-                if minute_in is None:
-                    continue  # suplente que no entró
-                exits = [m for m in (sub_out.get((side, key)), sent_off.get((side, key))) if m is not None]
-                minute_out = max(minute_in, min([*exits, end_minute]))
+                minute_out: int | None = None
+                if minute_in is not None:
+                    exits = [
+                        m for m in (sub_out.get((side, key)), sent_off.get((side, key))) if m is not None
+                    ]
+                    minute_out = max(minute_in, min([*exits, end_minute]))
                 rows.append(
                     {
                         "team_id": teams[side - 1]["id"],
                         "player_key": key,
                         "player_name": p["name"],
                         "position": position_group(p.get("position")),
+                        "formation_position": p.get("formation_position") or None,
                         "age": p.get("age") if isinstance(p.get("age"), int) else None,
                         "started": started,
-                        "minutes_played": minute_out - minute_in,
+                        "minutes_played": (minute_out or 0) - (minute_in or 0),
+                        "minute_in": minute_in,
+                        "minute_out": minute_out,
+                        "shirt": _shirt(p.get("jersey_num")),
+                        "captain": p.get("is_captain") is True,
                         **count.get((side, key), {}),
                     }
                 )
@@ -317,6 +361,159 @@ def parse_team_stats(game: dict[str, Any]) -> dict[str, dict[str, float]]:
             value = _stat_value(str(raw))
             if value is not None:
                 out[team_id][key] = value
+    return out
+
+
+def _lineup_teams(game: dict[str, Any]) -> list[dict[str, Any]]:
+    teams: list[dict[str, Any]] = ((game.get("players") or {}).get("lineups") or {}).get("teams") or []
+    return teams
+
+
+def coaches(game: dict[str, Any]) -> dict[int, str]:
+    """DT de cada lado (1 local, 2 visitante) del cuerpo técnico de la alineación."""
+    out: dict[int, str] = {}
+    for t in _lineup_teams(game):
+        name = next(
+            (s.get("name") for s in t.get("staff") or [] if s.get("formation_position") == "Entrenador"), None
+        )
+        if t.get("team_num") in (1, 2) and name:
+            out[t["team_num"]] = str(name).strip()
+    return out
+
+
+def formations(game: dict[str, Any]) -> dict[int, str]:
+    return {
+        t["team_num"]: str(t["formation"])
+        for t in _lineup_teams(game)
+        if t.get("team_num") in (1, 2) and FORMATION_RE.match(str(t.get("formation") or ""))
+    }
+
+
+def parse_capacity(text: str | None) -> int | None:
+    """'47027', '42,370' o '47.027' -> entero; None si no es un número razonable."""
+    digits = re.sub(r"[.,\s]", "", text or "")
+    return int(digits) if digits.isdigit() and 0 < int(digits) <= 200_000 else None
+
+
+def kickoff_of(game: dict[str, Any]) -> datetime:
+    """Inicio del partido: Promiedos publica la hora de Argentina para todas las ligas."""
+    return datetime.strptime(game["start_time"], "%d-%m-%Y %H:%M").replace(tzinfo=AR_TZ)
+
+
+def parse_match_info(game: dict[str, Any]) -> dict[str, Any]:
+    """Ficha del partido (`league_match_info` sin claves ni clima): hora, estadio, árbitro, DT, formaciones,
+    marcador al descanso, alargue y penales de la definición. Lo que no publica queda None."""
+    stages = game.get("events") or []
+    half = next((s.get("scores") for s in stages if s.get("name") == "Entretiempo"), None)
+    shootout = [s for s in stages if s.get("is_penalties_stage")]
+    pens = shootout[-1].get("scores") if shootout else game.get("penalties")
+    coach, form = coaches(game), formations(game)
+    return {
+        "kickoff": kickoff_of(game).strftime("%H:%M"),
+        "stadium": _info(game, "Estadio"),
+        "capacity": parse_capacity(_info(game, "Capacidad")),
+        "city": None,
+        "referee": _info(game, "Árbitro"),
+        "home_coach": coach.get(1),
+        "away_coach": coach.get(2),
+        "home_formation": form.get(1),
+        "away_formation": form.get(2),
+        "ht_home_goals": half[0] if half and len(half) == 2 else None,
+        "ht_away_goals": half[1] if half and len(half) == 2 else None,
+        "extra_time": any(s.get("name") == "Suplementario" for s in stages) if stages else None,
+        "pen_home": pens[0] if pens and len(pens) == 2 else None,
+        "pen_away": pens[1] if pens and len(pens) == 2 else None,
+        "temperature_c": None,
+        "rain_mm": None,
+    }
+
+
+# Tipo de evento interno -> `kind` de `league_match_event` (las mismas palabras que lee la web).
+EVENT_KINDS = {
+    "gol": "gol",
+    "gol_en_contra": "gol_en_contra",
+    "penal_convertido": "penal",
+    "penal_fallado": "penal_errado",
+    "amarilla": "amarilla",
+    "segunda_amarilla": "segunda_amarilla",
+    "roja": "roja",
+    "cambio": "cambio",
+}
+
+
+def _person(name: object) -> tuple[str | None, str | None]:
+    text = str(name or "").strip()
+    return (text, player_key(text)) if text else (None, None)
+
+
+def parse_match_events(game: dict[str, Any]) -> list[dict[str, Any]]:
+    """Incidencias con minuto de los dos equipos (`league_match_event` sin claves del partido). `side` es el
+    lado del equipo del jugador: el gol en contra va con el equipo de quien lo hizo. En el gol, `other` es
+    el asistente; en el cambio, el que sale. La tanda de penales va con período 5."""
+    stages = game.get("events") or []
+    end_minute = 120 if any(s.get("name") == "Suplementario" for s in stages) else 90
+    out: list[dict[str, Any]] = []
+    for stage in stages:
+        shootout = bool(stage.get("is_penalties_stage"))
+        for row in stage.get("rows") or []:
+            for ev in row.get("events") or []:
+                side, texts = ev.get("team"), list(ev.get("texts") or [])
+                code = ev.get("type")
+                internal = EVENT_TYPES.get(code) if isinstance(code, int) else None
+                if side not in (1, 2):
+                    continue
+                if shootout:
+                    kind = "penal" if code == 3 else "penal_errado"
+                    minute, added, period = end_minute, None, 5
+                else:
+                    try:
+                        minute, added = parse_minute(str(ev.get("time", "")))
+                    except ValueError:
+                        continue
+                    period = period_for(stage.get("name", ""), minute)
+                    if code == WOODWORK:
+                        kind = "palo"
+                    elif internal == "var":
+                        # Primer texto: la decisión («Gol anulado»); segundo: el jugador.
+                        if "anulado" not in player_key(str(texts[0] if texts else "")):
+                            continue
+                        kind, texts = "var_anulado", texts[1:]
+                    elif internal in EVENT_KINDS:
+                        kind = EVENT_KINDS[internal]
+                    else:
+                        continue
+                    if kind == "gol_en_contra":
+                        side = 3 - side
+                player, pkey = _person(texts[0] if texts else None)
+                other, okey = _person(texts[1] if len(texts) > 1 and kind in ("gol", "cambio") else None)
+                out.append(
+                    {
+                        "side": side,
+                        "minute": minute,
+                        "added_minute": added,
+                        "period": period,
+                        "kind": kind,
+                        "player_name": player,
+                        "player_key": pkey,
+                        "other_name": other,
+                        "other_key": okey,
+                    }
+                )
+    return out
+
+
+def parse_match_absences(game: dict[str, Any]) -> list[dict[str, Any]]:
+    """Bajas de los dos equipos con nombre y motivo, con el mismo criterio que las de Boca
+    (ABSENCE_REASONS). `side`: 1 local, 2 visitante."""
+    out = []
+    missing = (game.get("players") or {}).get("missing_players") or []
+    for side, group in enumerate(missing[:2], start=1):
+        for p in group or []:
+            if p.get("name"):
+                reason = (p.get("missing_details") or {}).get("reason", "")
+                out.append(
+                    {"side": side, "player_name": p["name"], "reason": ABSENCE_REASONS.get(reason, "otro")}
+                )
     return out
 
 
@@ -389,7 +586,9 @@ def parse_game(game: dict[str, Any]) -> ParsedGame | None:
             for ev in row.get("events") or []:
                 minute, added = parse_minute(ev["time"])
                 ev_type = EVENT_TYPES.get(ev["type"], "otro")
-                is_boca = ev["team"] == boca_side
+                # El gol en contra se guarda con el equipo del jugador que lo hizo (suma para el otro).
+                side = 3 - ev["team"] if ev_type == "gol_en_contra" else ev["team"]
+                is_boca = side == boca_side
                 raw_texts = ev.get("texts") or []
                 detail = None if ev["type"] in EVENT_TYPES else f"promiedos_tipo_{ev['type']}"
                 if ev_type == "var" and raw_texts:
@@ -413,7 +612,7 @@ def parse_game(game: dict[str, Any]) -> ParsedGame | None:
                         added_time=added,
                         period=period_for(stage.get("name", ""), minute),
                         type=ev_type,
-                        team_source_id=side_id[ev["team"]],
+                        team_source_id=side_id[side],
                         player_source_id=main,
                         related_player_source_id=related,
                         detail=detail,
@@ -533,6 +732,16 @@ def parse_game(game: dict[str, Any]) -> ParsedGame | None:
         for key, value in values.items()
     ]
 
+    coach = coaches(game)
+    context = MatchContextRecord(
+        match_source_id=match_id,
+        boca_coach=(coach.get(boca_side) or "")[:80] or None,
+        rival_coach=(coach.get(3 - boca_side) or "")[:80] or None,
+        stadium=(match.venue or "")[:120] or None,
+        stadium_capacity=parse_capacity(_info(game, "Capacidad")),
+        source=SOURCE,
+    )
+
     return ParsedGame(
         competition=competition,
         teams=[team_record(home), team_record(away)],
@@ -544,6 +753,7 @@ def parse_game(game: dict[str, Any]) -> ParsedGame | None:
         player_stats=player_stats,
         formations=formations,
         absences=absences,
+        context=context if coach or context.stadium_capacity else None,
     )
 
 
@@ -580,6 +790,132 @@ def parse_squad(team_data: dict[str, Any]) -> tuple[list[PlayerRecord], list[Squ
                 )
             )
     return players, squad
+
+
+# Países de Promiedos (`country_id`) con su nombre, sacados de las ligas de la caché; los demás quedan None.
+COUNTRY_NAMES = {
+    "ba": "Argentina",
+    "cb": "Brasil",
+    "bbb": "Uruguay",
+    "bai": "Paraguay",
+    "baj": "Colombia",
+    "ci": "Chile",
+    "fb": "Ecuador",  # el de Liga de Quito, Barcelona e Independiente del Valle en la Libertadores
+}
+
+
+def _small_int(text: object) -> int | None:
+    value = str(text or "").strip()
+    return int(value) if value.isdigit() and int(value) <= 99 else None
+
+
+def parse_team_squad(team_data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Plantel de cualquier club (`league_squad` sin el club): dorsal, línea, nacimiento, edad, altura y
+    país. Sin el cuerpo técnico."""
+    rows = []
+    for group in (team_data.get("squad") or {}).get("groups") or []:
+        for row in group.get("rows") or []:
+            obj = (row.get("entity") or {}).get("object") or {}
+            if obj.get("is_staff") or not obj.get("name"):
+                continue
+            born = parse_birthdate(obj.get("birthdate"))
+            rows.append(
+                {
+                    "player_name": obj["name"],
+                    "player_key": player_key(obj["name"]),
+                    "shirt": _small_int(obj.get("num")),
+                    "position_group": position_group(obj.get("position")),
+                    "birth_date": born.isoformat() if born else None,
+                    "age": _small_int(obj.get("age")),
+                    "height_cm": parse_height(obj.get("height")),
+                    "nationality": COUNTRY_NAMES.get(str(obj.get("country_id") or "")),
+                }
+            )
+    return rows
+
+
+def team_stadium(team_data: dict[str, Any]) -> dict[str, Any] | None:
+    """Estadio del club con coordenadas, capacidad y ciudad (base del clima); None sin coordenadas."""
+    stadium = team_data.get("stadium") or {}
+    try:
+        lat, lon = (float(x) for x in str(stadium.get("coordinates") or "").split(","))
+    except ValueError:
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat, lon) == (0, 0):
+        return None
+    info = {i.get("name"): i.get("value") for i in stadium.get("info") or []}
+    return {
+        "name": stadium.get("name") or info.get("Nombre"),
+        "lat": lat,
+        "lon": lon,
+        "capacity": parse_capacity(info.get("Capacidad")),
+        "city": (str(info.get("Ciudad") or "").strip() or None),
+    }
+
+
+STADIUM_WORDS = {"estadio", "de", "del", "la", "el", "arena", "stadium"}
+
+
+def stadium_words(name: str | None) -> frozenset[str]:
+    """Palabras que distinguen un estadio («Estadio José Amalfitani» y «Jose Amalfitani» dan lo mismo)."""
+    words = set(re.findall(r"[a-z0-9]+", player_key(name or "")))
+    return frozenset(words - STADIUM_WORDS)
+
+
+def find_stadium(
+    venue: str | None, home: dict[str, Any] | None, others: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """El estadio del partido: el del local si el nombre coincide (o si la fuente no dice dónde se jugó), si
+    no el único estadio conocido con ese nombre. None si se jugó en otro lado que no se conoce."""
+    want = stadium_words(venue)
+
+    def same(s: dict[str, Any]) -> bool:
+        have = stadium_words(s.get("name"))
+        return bool(want and have) and (want <= have or have <= want)
+
+    if home is not None and (not want or same(home)):
+        return home
+    found = {(s["lat"], s["lon"]): s for s in others if same(s)}
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
+def bracket_game_refs(league_data: dict[str, Any], season_year: int) -> list[GameRef]:
+    """Partidos terminados de la temporada en las llaves y en la fecha actual de la página de la liga
+    (mata-mata de copas y playoffs): ya vienen en la página que se baja, sin pedir otra."""
+    found: list[dict[str, Any]] = []
+    for stage in (league_data.get("brackets") or {}).get("stages") or []:
+        for group in stage.get("groups") or []:
+            found += group.get("games") or []
+    for f in (league_data.get("games") or {}).get("filters") or []:
+        found += f.get("games") or []
+    return [
+        GameRef(game_id=g["id"], url_name=g["url_name"])
+        for g in found
+        if (g.get("status") or {}).get("enum") == 3
+        and str(g.get("start_time", ""))[6:10] == str(season_year)
+        and g.get("id")
+        and g.get("url_name")
+    ]
+
+
+# Rondas de mata-mata sin torneo en el nombre («Octavos de Final», «Final»): van con el torneo anterior.
+KNOCKOUT_RE = re.compile(r"^(16avos|octavos|cuartos|semifinal|final|reducido|repechaje|play)", re.I)
+
+
+def tag_playoffs(games: list[LeagueResultRecord]) -> list[LeagueResultRecord]:
+    """Los playoffs de una liga con su torneo («Octavos de Final» → «Clausura, Octavos de Final»): el del
+    último partido anterior que lo dice («Clausura, Fecha 16»). Mismo criterio que
+    `split_league_tournaments` para Boca. Las copas no tienen torneo en la ronda y quedan como vienen."""
+    current: str | None = None
+    tagged: dict[str, str] = {}
+    for g in sorted(games, key=lambda g: g.match_date):
+        stage = (g.stage or "").strip()
+        prefix, sep, _ = stage.partition(",")
+        if sep and not KNOCKOUT_RE.match(prefix.strip()):
+            current = prefix.strip()
+        elif current and KNOCKOUT_RE.match(stage):
+            tagged[g.ext_id] = f"{current}, {stage}"
+    return [g.model_copy(update={"stage": tagged[g.ext_id]}) if g.ext_id in tagged else g for g in games]
 
 
 def _games_with_boca(rows: list[dict[str, Any]], season_year: int) -> list[GameRef]:
@@ -815,7 +1151,8 @@ def parse_league_game(
             for ev in row.get("events") or []:
                 kind = EVENT_TYPES.get(ev.get("type"))
                 side = ev.get("team")
-                if side in (1, 2) and kind in ("gol", "penal_convertido"):
+                # El gol en contra viene del lado que se beneficia: suma ahí.
+                if side in (1, 2) and kind in ("gol", "penal_convertido", "gol_en_contra"):
                     with contextlib.suppress(KeyError, ValueError):
                         goal_minutes[side].append(parse_minute(str(ev["time"]))[0])
                 if side in (1, 2) and kind == "amarilla":

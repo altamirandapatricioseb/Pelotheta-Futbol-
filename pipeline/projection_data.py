@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import statistics
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 from pipeline import projection as pj
+from sources.promiedos import player_key
 
 MIN_MINUTES = 450  # mínimo para entrar en la distribución de referencia (configurable)
 MIN_GROUP = 8  # con menos jugadores en la posición, se usa el resto de los jugadores de campo
@@ -175,13 +177,30 @@ def _reference(players: Sequence[PlayerSeason], position: str | None) -> list[Pl
     return [p for p in eligible if p.position != "Arquero"]
 
 
+class _Reference(list[PlayerSeason]):
+    """Referencia de una posición con sus distribuciones ya calculadas: se piden cientos de veces por
+    jugador y la serie «a la fecha» de toda una liga no terminaba (`dists` se comparte entre clubes
+    solo si la bolsa de jugadores es la misma)."""
+
+    def __init__(self, players: Iterable[PlayerSeason], dists: dict[int, list[float]]) -> None:
+        super().__init__(players)
+        self.dists = dists
+
+
 def _distribution(reference: Sequence[PlayerSeason], rate: Rate) -> list[float]:
-    return [v for p in reference if (v := rate.compute(p.games)) is not None]
+    """Valores de la referencia, ordenados (el percentil cuenta los de abajo con bisección)."""
+    cache = getattr(reference, "dists", None)
+    if cache is not None and id(rate) in cache:
+        return cache[id(rate)]
+    values = sorted(v for p in reference if (v := rate.compute(p.games)) is not None)
+    if cache is not None:
+        cache[id(rate)] = values
+    return values
 
 
 def _component_values(games: Games, rates: Sequence[Rate], reference: Sequence[PlayerSeason]) -> float | None:
     percentiles = [
-        pj.percentile(value, _distribution(reference, rate), rate.higher_is_better)
+        pj.percentile_sorted(value, _distribution(reference, rate), rate.higher_is_better)
         for rate in rates
         if (value := rate.compute(games)) is not None and len(_distribution(reference, rate)) >= 2
     ]
@@ -266,36 +285,103 @@ def league_seasons(
     """Temporadas de los jugadores de otros clubes (filas crudas de `pipeline.league_players`), solo
     como referencia. `until`: solo partidos hasta esa fecha (la serie «a la fecha» no ve el futuro).
     Los ids son negativos para no chocar con los de la base."""
+    return _seasons(
+        (r, g)
+        for r in rows
+        if r.get("team_name") != exclude_team
+        and (until is None or r["match_date"] <= until)
+        and (g := _league_game(r)) is not None
+    )
+
+
+def _league_game(r: dict[str, Any]) -> dict[str, float] | None:
+    """Un partido crudo con las claves de las tasas; None sin minutos."""
+    g = {key: float(r[field]) for field, key in LEAGUE_KEYS.items() if r.get(field) is not None}
+    if r.get("aerial_won") is not None and r.get("aerial_lost") is not None:
+        g["aerials_total"] = float(r["aerial_won"] + r["aerial_lost"])
+    if r.get("saves") is not None and r.get("goals_conceded") is not None:
+        g["shots_on_target_faced"] = float(r["saves"] + r["goals_conceded"])
+    if r.get("goals_prevented") is not None and r.get("goals_conceded") is not None:
+        g["xgot_faced"] = float(r["goals_prevented"] + r["goals_conceded"])
+    return g if g.get("minutes", 0) > 0 else None
+
+
+def _seasons(played_rows: Iterable[tuple[dict[str, Any], dict[str, float]]]) -> list[PlayerSeason]:
     games: dict[int, list[tuple[str, dict[str, float]]]] = defaultdict(list)
     positions: dict[int, list[str]] = defaultdict(list)
-    for r in rows:
-        if r.get("team_name") == exclude_team or (until is not None and r["match_date"] > until):
-            continue
-        g = {key: float(r[field]) for field, key in LEAGUE_KEYS.items() if r.get(field) is not None}
-        if r.get("aerial_won") is not None and r.get("aerial_lost") is not None:
-            g["aerials_total"] = float(r["aerial_won"] + r["aerial_lost"])
-        if r.get("saves") is not None and r.get("goals_conceded") is not None:
-            g["shots_on_target_faced"] = float(r["saves"] + r["goals_conceded"])
-        if r.get("goals_prevented") is not None and r.get("goals_conceded") is not None:
-            g["xgot_faced"] = float(r["goals_prevented"] + r["goals_conceded"])
-        if g.get("minutes", 0) > 0:
-            games[-int(r["player_id"])].append((r["match_date"], g))
-            if r.get("position"):
-                positions[-int(r["player_id"])].append(r["position"])
+    ages: dict[int, list[tuple[str, int]]] = defaultdict(list)
+    for r, g in played_rows:
+        pid = -int(r["player_id"])
+        games[pid].append((r["match_date"], g))
+        if r.get("position"):
+            positions[pid].append(r["position"])
+        if isinstance(r.get("age"), int):
+            ages[pid].append((r["match_date"], r["age"]))
     out = []
     for pid, played in games.items():
         # sorted(set) desempata la posición siempre igual; dos partidos el mismo día no comparan los dict.
         common = max(sorted(set(positions[pid])), key=positions[pid].count) if positions[pid] else None
         games_in_order = [v for _, v in sorted(played, key=lambda t: t[0])]
-        out.append(PlayerSeason(pid, LEAGUE_POSITIONS.get(common or ""), None, games_in_order))
+        age = max(ages[pid])[1] if ages[pid] else None  # la del último partido
+        out.append(PlayerSeason(pid, LEAGUE_POSITIONS.get(common or ""), age, games_in_order))
+    return out
+
+
+def _name_keys(name: str) -> list[str]:
+    """Nombre normalizado y «inicial apellido» («J. Komar» y «Juan Cruz Komar» cruzan)."""
+    key = player_key(name).replace(".", "")
+    parts = key.split()
+    return [key, f"{parts[0][0]} {parts[-1]}"] if len(parts) > 1 else [key]
+
+
+def _age_on(birth: str, today: date) -> int | None:
+    try:
+        born = date.fromisoformat(str(birth)[:10])
+    except ValueError:
+        return None
+    return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+
+
+def ages_of(people: Iterable[dict[str, Any]], today: date) -> dict[tuple[Any, str], int]:
+    """Edad de cada jugador por liga y nombre, de la planilla (`league_player_line`) y el plantel
+    (`league_squad`) de Promiedos: Bzzoiro no la trae. Manda la fecha de nacimiento y si no la última
+    planilla. Un nombre con edades que no cierran (dos jugadores distintos) queda sin edad, no con otra."""
+    seen: dict[tuple[Any, str], list[tuple[tuple[int, str], int]]] = defaultdict(list)
+    for r in people:
+        name = r.get("player_name")
+        born = r.get("birth_date")
+        age = _age_on(born, today) if born else r.get("age")
+        if not name or not isinstance(age, int):
+            continue
+        rank = (1 if born else 0, str(r.get("match_date") or ""))
+        for key in _name_keys(str(name)):
+            seen[(r.get("competition_uid"), key)].append((rank, age))
+    return {k: max(v)[1] for k, v in seen.items() if max(a for _, a in v) - min(a for _, a in v) <= 1}
+
+
+def with_ages(raw: Iterable[dict[str, Any]], ages: Mapping[tuple[Any, str], int]) -> list[dict[str, Any]]:
+    """Copia de las filas crudas con la edad cruzada por liga y nombre (el crudo publicado no cambia)."""
+    out = []
+    for r in raw:
+        uid, name = r.get("competition_uid"), r.get("player_name")
+        hit = (
+            next((a for k in _name_keys(str(name)) if (a := ages.get((uid, k))) is not None), None)
+            if name
+            else None
+        )
+        out.append({**r, "age": hit} if hit is not None else r)
     return out
 
 
 def projection_rows(
-    players: Sequence[PlayerSeason], team_matches: int, league: Sequence[PlayerSeason] = ()
+    players: Sequence[PlayerSeason],
+    team_matches: int,
+    league: Sequence[PlayerSeason] = (),
+    dists: dict[str | None, dict[int, list[float]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Filas de `core.stat_value` (ventana 'todas') con las métricas de 6.1 de cada jugador.
-    `league`: jugadores de otros clubes que solo entran en la distribución de referencia."""
+    `league`: jugadores de otros clubes que solo entran en la distribución de referencia. `dists`:
+    distribuciones ya calculadas, para llamadas con la misma bolsa `players + league`."""
     rows: list[dict[str, Any]] = []
     shares = {p.player_id: p.minutes / (90 * team_matches) * 100 for p in players if team_matches}
 
@@ -313,8 +399,12 @@ def projection_rows(
             )
 
     pool = [*players, *league]
+    refs: dict[str | None, _Reference] = {}
     for player in players:
-        reference = _reference(pool, player.position)
+        if player.position not in refs:
+            shared = dists.setdefault(player.position, {}) if dists is not None else {}
+            refs[player.position] = _Reference(_reference(pool, player.position), shared)
+        reference = refs[player.position]
         ref_shares = [shares[p.player_id] for p in reference if p.player_id in shares]
         components: dict[str, float | None] = {}
         r_season, coverage = index_for(
@@ -389,7 +479,7 @@ def projection_rows(
         goalkeeper = player.position == "Arquero"
         # Potencial α: nivel con reducción por muestra chica + margen por edad y tendencia.
         level_pcts = [
-            pj.percentile(v, dist, rate.higher_is_better)
+            pj.percentile_sorted(v, dist, rate.higher_is_better)
             for rate, _ in alpha_set
             if (v := rate.compute(player.games)) is not None
             and len(dist := _distribution(reference, rate)) >= 2
@@ -433,3 +523,57 @@ def seasons_from(
         PlayerSeason(pid, *positions.get(pid, (None, None)), [v for _, v in sorted(g, key=lambda t: t[0])])
         for pid, g in games.items()
     ]
+
+
+# Métricas de 6.1 que también se guardan partido a partido (gráfico 80 y estadística desglosada).
+SERIES_IDS = frozenset(
+    {"rendimiento_indice", "mejoria_alpha", "mejoria_beta", "potencial_alpha", "potencial_beta"}
+)
+
+
+def league_series(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Serie de 6.1 «a la fecha» de todos los clubes de una liga, como `own_metrics.projection_series`
+    para Boca: en cada partido de un club, el valor con los partidos de la liga hasta ese día, solo para
+    los jugadores que jugaron. Filas con player_id (el de la fuente), team_name, match_date, stat_id y
+    value. La edad es la actual, como en la de Boca."""
+    ids = {pid: i for i, pid in enumerate(sorted({str(r["player_id"]) for r in rows}), start=1)}
+    back = {-i: pid for pid, i in ids.items()}
+    played: list[tuple[str, str, dict[str, Any], dict[str, float]]] = []
+    for r in rows:
+        if r.get("match_date") and r.get("team_name") and (g := _league_game(r)) is not None:
+            day = str(r["match_date"])[:10]
+            light = {
+                "player_id": ids[str(r["player_id"])],
+                "match_date": day,
+                **{k: r.get(k) for k in ("position", "age", "event_id")},
+            }
+            played.append((day, r["team_name"], light, g))
+    on_day: dict[tuple[str, str], set[int]] = defaultdict(set)
+    for day, team, light, _ in played:
+        on_day[(day, team)].add(-light["player_id"])
+    out: list[dict[str, Any]] = []
+    for day in sorted({d for d, _, _, _ in played}):
+        by_team: dict[str, list[tuple[dict[str, Any], dict[str, float]]]] = defaultdict(list)
+        matches: dict[str, set[Any]] = defaultdict(set)
+        for d, team, light, g in played:
+            if d <= day:
+                by_team[team].append((light, g))
+                matches[team].add(light.get("event_id") or d)
+        seasons = {team: _seasons(items) for team, items in by_team.items()}
+        dists: dict[str | None, dict[int, list[float]]] = {}  # la bolsa del día es la misma para todos
+        for team, own in seasons.items():
+            if (day, team) not in on_day:
+                continue
+            others = [p for t, ps in seasons.items() if t != team for p in ps]
+            out += [
+                {
+                    "player_id": back[r["entity_id"]],
+                    "team_name": team,
+                    "match_date": day,
+                    "stat_id": r["stat_id"],
+                    "value": r["value"],
+                }
+                for r in projection_rows(own, len(matches[team]), others, dists)
+                if r["entity_id"] in on_day[(day, team)] and r["stat_id"] in SERIES_IDS
+            ]
+    return out

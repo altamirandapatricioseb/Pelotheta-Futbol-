@@ -7,7 +7,8 @@ consulta documentada por partido, con caché y pausa (decisión registrada en
 docs/security/compliance_register.md). La web cita «Datos del clima: Open-Meteo.com».
 
 Ubicación: la ciudad del estadio (la publica ScoutingStats) se geocodifica con la API de
-geocoding de Open-Meteo y se toma el lugar más poblado con ese nombre.
+geocoding de Open-Meteo y se toma el lugar más poblado con ese nombre. Para las demás ligas, las
+coordenadas del estadio del local (Promiedos) o la ciudad del club (Wikipedia).
 """
 
 from __future__ import annotations
@@ -93,32 +94,44 @@ def weather_at(payload: dict[str, Any], kickoff_utc: datetime) -> dict[str, floa
 @dataclass
 class OpenMeteoClient:
     cache_dir: Path = CACHE_DIR / SOURCE
+    # Instante (time.monotonic) pasado el cual solo se sirve la caché: la corrida nocturna no se estira.
+    deadline: float | None = None
     _last: float = 0.0
+    _down: bool = False  # después de un error de red no se insiste en cada partido
 
     def _get(self, url: str, params: dict[str, Any], cache_key: str) -> dict[str, Any]:
         cache_file = self.cache_dir / f"{cache_key}.json"
         if cache_file.exists():
             cached: dict[str, Any] = json.loads(cache_file.read_text(encoding="utf-8"))
             return cached
+        if self._down or (self.deadline is not None and time.monotonic() > self.deadline):
+            raise OpenMeteoError("sin tiempo o sin red: solo caché")
         wait = MIN_INTERVAL_SECONDS - (time.monotonic() - self._last)
         if wait > 0:
             time.sleep(wait)
         try:
             response = httpx.get(url, params=params, headers={"User-Agent": USER_AGENT}, timeout=30)
         except httpx.HTTPError as exc:
+            self._down = True
             raise OpenMeteoError(type(exc).__name__) from None
         self._last = time.monotonic()
         if response.status_code != 200:
+            self._down = response.status_code == 429 or response.status_code >= 500
             raise OpenMeteoError(f"HTTP {response.status_code}")
         data: dict[str, Any] = response.json()
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         cache_file.write_text(json.dumps(data), encoding="utf-8")
         return data
 
-    def place(self, city: str) -> tuple[float, float] | None:
+    def place(self, city: str, country: str | None = None) -> tuple[float, float] | None:
+        """Coordenadas de la ciudad; con `country` (ISO de dos letras) solo de ese país («El Alto», BO)."""
         name = geocoding_name(city)
         key = "geo_" + "".join(ch if ch.isalnum() else "_" for ch in name.lower())
-        return best_place(self._get(GEOCODING_URL, {"name": name, "count": 10, "format": "json"}, key))
+        params: dict[str, Any] = {"name": name, "count": 10, "format": "json"}
+        if country:
+            params["countryCode"] = country
+            key += f"_{country.lower()}"
+        return best_place(self._get(GEOCODING_URL, params, key))
 
     def weather(self, lat: float, lon: float, kickoff_utc: datetime) -> dict[str, float]:
         day = kickoff_utc.astimezone(UTC).date().isoformat()

@@ -467,10 +467,7 @@ def compute(inp: Inputs) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     return [r for r in window if r["value"] is not None], [r for r in per_match if r["value"] is not None]
 
 
-# Métricas de 6.1 que también se guardan partido a partido (gráfico 80 y estadística desglosada).
-SERIES_IDS = frozenset(
-    {"rendimiento_indice", "mejoria_alpha", "mejoria_beta", "potencial_alpha", "potencial_beta"}
-)
+SERIES_IDS = pdata.SERIES_IDS  # las de 6.1 que también se guardan partido a partido
 
 
 def projection_series(inp: Inputs) -> list[dict[str, Any]]:

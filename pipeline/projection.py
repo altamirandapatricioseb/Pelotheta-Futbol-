@@ -7,6 +7,7 @@ configurables: se muestran en la web junto a cada métrica y se documentan en
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 
 # 6.1.1: pesos por posición (A ataque, C creación, D defensa, E eficiencia, P participación,
@@ -47,10 +48,14 @@ def percentile(value: float, reference: Sequence[float], higher_is_better: bool)
 
     Con `higher_is_better = False` se invierte: tener menos goles recibidos es mejor.
     """
+    return percentile_sorted(value, sorted(reference), higher_is_better)
+
+
+def percentile_sorted(value: float, reference: Sequence[float], higher_is_better: bool) -> float:
+    """`percentile` con la referencia ya ordenada: los de abajo se cuentan por bisección."""
     if len(reference) < 2:
         return 50.0
-    below = sum(r < value for r in reference)
-    rank = _clip(below / (len(reference) - 1) * 100, 0, 100)
+    rank = _clip(bisect_left(reference, value) / (len(reference) - 1) * 100, 0, 100)
     return rank if higher_is_better else 100 - rank
 
 

@@ -3,7 +3,9 @@ vista `api.team_match_value` de Boca: así la tabla de Equipo de la web sirve pa
 
 Por equipo y partido: resultado (`matches`, `wins`, `points`, `goals_for`…), goles por tramo de 15
 minutos si los minutos cierran con el marcador, y las estadísticas de Promiedos (Opta) propias y del
-rival (`shots_total` y `shots_total_against`). Promiedos permite compartirlas citando la fuente.
+rival (`shots_total` y `shots_total_against`), más lo que sale de las incidencias (penales, palos, goles
+anulados por el VAR, goles en contra a favor), el marcador al descanso y la formación de cada uno.
+Promiedos permite compartirlas citando la fuente.
 """
 
 from __future__ import annotations
@@ -50,13 +52,21 @@ def _side(
     return stats
 
 
+FORMATIONS = ("formation", "opponent_formation")
+
+
 def team_match_rows(
-    games: list[LeagueResultRecord], team_stats: dict[str, dict[str, dict[str, float]]]
+    games: list[LeagueResultRecord],
+    team_stats: dict[str, dict[str, dict[str, float]]],
+    extra: dict[str, dict[str, dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Dos filas por partido (una por equipo). `team_stats`: ext_id → nombre del club → estadísticas."""
+    """Dos filas por partido (una por equipo). `team_stats`: ext_id → nombre del club → estadísticas.
+    `extra`: lo mismo, ya del punto de vista de cada club (claves con su `_against`), y las formaciones,
+    que van como columnas. Un valor None (dato que la fuente no publicó) no entra."""
     rows = []
     for g in games:
         stats = team_stats.get(g.ext_id, {})
+        more = (extra or {}).get(g.ext_id, {})
         complete = len(g.home_goal_minutes) == g.home_goals and len(g.away_goal_minutes) == g.away_goals
         for home in (True, False):
             team, rival = (g.home_team, g.away_team) if home else (g.away_team, g.home_team)
@@ -66,6 +76,7 @@ def team_match_rows(
                 if home
                 else (g.away_goal_minutes, g.home_goal_minutes)
             )
+            own = more.get(team, {})
             rows.append(
                 {
                     "source": g.source,
@@ -79,14 +90,18 @@ def team_match_rows(
                     "goals_for": gf,
                     "goals_against": ga,
                     "referee": g.referee,
-                    "stats": _side(
-                        gf,
-                        ga,
-                        stats.get(team, {}),
-                        stats.get(rival, {}),
-                        list(mins[0]) if complete else None,
-                        list(mins[1]) if complete else None,
-                    ),
+                    **{k: own.get(k) for k in FORMATIONS},
+                    "stats": {
+                        **_side(
+                            gf,
+                            ga,
+                            stats.get(team, {}),
+                            stats.get(rival, {}),
+                            list(mins[0]) if complete else None,
+                            list(mins[1]) if complete else None,
+                        ),
+                        **{k: v for k, v in own.items() if k not in FORMATIONS and v is not None},
+                    },
                 }
             )
     return rows

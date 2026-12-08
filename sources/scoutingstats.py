@@ -34,7 +34,10 @@ CREST_ID_RE = re.compile(r"/teams/\d+/(\d+)\.png")
 FORMATION_RE = re.compile(r"\d(?:-\d){2,4}")
 # Barras del gráfico de momentum: una por minuto, del lado del equipo que dominó (local hacia
 # arriba, visitante hacia abajo). El eje vertical va de 0 a 100 con la mitad en 50.
-MOMENTUM_RE = re.compile(r'<rect class="b([ha])" x="([\d.]+)" y="[\d.]+" width="[\d.]+" height="([\d.]+)"')
+# Desde nov-2026 la página nueva usa `class="h"`/`class="a"` en vez de `bh`/`ba`: valen las dos.
+MOMENTUM_RE = re.compile(r'<rect class="b?([ha])" x="([\d.]+)" y="[\d.]+" width="[\d.]+" height="([\d.]+)"')
+HALF_TIME_RE = re.compile(r"Half-time\s*(\d+)\s*[–-]\s*(\d+)")
+MINUTE_RE = re.compile(r"(\d+)(?:\s*\+\s*(\d+))?")
 # Estados de un partido terminado: en 90 minutos, con alargue o definido por penales.
 FINISHED_RE = re.compile(r"(Full time|After extra time|Penalties\b)")
 
@@ -74,6 +77,7 @@ TEAM_STAT_LABELS = {
     "Saves": "saves",
     "Fouls": "fouls",
     "Yellow cards": "yellow_cards",
+    "Red cards": "red_cards",
     "Free kicks": "free_kicks",
     "Corners": "corners",
     "Possession": "possession_pct",
@@ -135,8 +139,15 @@ def _crest_id(node: Tag | None) -> int | None:
 
 def _team_stats(soup: BeautifulSoup) -> dict[str, tuple[float, float]]:
     stats: dict[str, tuple[float, float]] = {}
-    for row in soup.select("div.mr8-sr-top"):
-        label, home, away = row.select_one("span.l"), row.select_one("span.v.h"), row.select_one("span.v.a")
+    old = [
+        (r.select_one("span.l"), r.select_one("span.v.h"), r.select_one("span.v.a"))
+        for r in soup.select("div.mr8-sr-top")
+    ]
+    new = [
+        (r.select_one("div.lab"), r.select_one("div.c.h b.fig"), r.select_one("div.c.a b.fig"))
+        for r in soup.select("div.row")
+    ]  # página nueva (nov-2026)
+    for label, home, away in old + new:
         if not (label and home and away):
             continue
         key = TEAM_STAT_LABELS.get(label.get_text(strip=True))
@@ -148,13 +159,84 @@ def _team_stats(soup: BeautifulSoup) -> dict[str, tuple[float, float]]:
 
 def _formations(soup: BeautifulSoup) -> tuple[str, str] | None:
     head = soup.select_one("div.mr8-lu-head")
-    if head is None:
-        return None
-    home, away = head.select_one("span.h i"), head.select_one("span.a i")
+    if head is not None:
+        home, away = head.select_one("span.h i"), head.select_one("span.a i")
+    else:  # página nueva: «<section class="lu-col" data-lu-side="h"> … <span class="fm-l">4-3-3»
+        home = soup.select_one('section.lu-col[data-lu-side="h"] .fm-l')
+        away = soup.select_one('section.lu-col[data-lu-side="a"] .fm-l')
     if not (home and away):
         return None
     pair = (home.get_text(strip=True), away.get_text(strip=True))
     return pair if all(FORMATION_RE.fullmatch(f) for f in pair) else None
+
+
+def _half_time(soup: BeautifulSoup) -> tuple[int, int] | None:
+    found = HALF_TIME_RE.search(soup.get_text(" "))
+    return (int(found.group(1)), int(found.group(2))) if found else None
+
+
+def _lineup_marks(soup: BeautifulSoup) -> dict[str, dict[str, Any]]:
+    """Id de la fuente → titular y dorsal, de las listas «Starting XI», «Substitutes used» y «Bench»."""
+    marks: dict[str, dict[str, Any]] = {}
+    for section in soup.select("section.lu-col"):
+        started = None
+        for node in section.find_all(["h4", "li"]):
+            if node.name == "h4":
+                started = node.get_text(strip=True).lower().startswith("starting")
+            elif node.get("data-pid") and started is not None:
+                shirt = node.select_one("span.no")
+                number = _number(shirt.get_text()) if shirt else None
+                marks[str(node["data-pid"])] = {
+                    "started": started,
+                    "shirt": int(number) if number is not None else None,
+                }
+    return marks
+
+
+def _timeline(soup: BeautifulSoup) -> list[dict[str, Any]]:
+    """Goles, tarjetas y cambios de la línea de tiempo (página nueva): lado, minuto, tipo y jugadores."""
+    events = []
+    for item in soup.select("div.kt div.ke"):
+        classes = set(item.get("class") or [])
+        for side, cell in (("h", item.select_one("div.L")), ("a", item.select_one("div.R"))):
+            if cell is None or not cell.get_text(strip=True):
+                continue
+            minute = MINUTE_RE.search(cell.select_one(".mn").get_text() if cell.select_one(".mn") else "")
+            players = [a.get_text(strip=True) for a in cell.select("a.pl")]
+            if minute is None or not players:
+                continue
+            text = cell.get_text(" ").lower()
+            if "goal" in classes:
+                kind = (
+                    "gol_en_contra"
+                    if "own goal" in text or "(og)" in text
+                    else "penal"
+                    if "pen" in text
+                    else "gol"
+                )
+                other = cell.select_one(".as a.pl")
+                other_name = other.get_text(strip=True) if other else None
+            elif "kcard" in classes:
+                label = str((cell.select_one("i.cd") or {}).get("aria-label", "")).lower()
+                kind = "segunda_amarilla" if "second" in label else "roja" if "red" in label else "amarilla"
+                other_name = None
+            elif "ksub" in classes:
+                on, off = cell.select_one(".on a.pl"), cell.select_one(".off a.pl")
+                kind, other_name = "cambio", off.get_text(strip=True) if off else None
+                players = [on.get_text(strip=True)] if on else players
+            else:
+                continue
+            events.append(
+                {
+                    "side": side,
+                    "minute": int(minute.group(1)),
+                    "added_minute": int(minute.group(2)) if minute.group(2) else None,
+                    "kind": kind,
+                    "player_name": players[0],
+                    "other_name": other_name,
+                }
+            )
+    return events
 
 
 def _player_line(row: Tag) -> PlayerLine:
@@ -202,7 +284,9 @@ def parse_momentum(html: str) -> list[tuple[int, str, float]]:
 def _venue(soup: BeautifulSoup) -> str | None:
     meta = soup.select_one("p.mr8-meta")
     if meta is None:
-        return None
+        when = soup.select_one("p.when")  # página nueva: «Sun 16 Aug · 21:30 · Estadio»
+        text = when.get_text(" ", strip=True) if when else ""
+        return text.rsplit("·", 1)[1].strip() or None if text.count("·") >= 2 else None
     text = meta.get_text(" ", strip=True)
     return text.split("·", 1)[1].strip() if "·" in text else None
 
@@ -350,6 +434,8 @@ def parse_league_match(html: str) -> dict[str, Any] | None:
     if not all(names.values()):
         return None
     kickoff = datetime.fromisoformat(str(event["startDate"]).replace("Z", "+00:00")).astimezone(UTC)
+    marks = _lineup_marks(soup)
+    formations = _formations(soup)
     rows = []
     for row in soup.select("tr[data-side]"):
         side, name = row.get("data-side"), str(row.get("data-name", "")).strip()
@@ -385,6 +471,7 @@ def parse_league_match(html: str) -> dict[str, Any] | None:
             "duel_won": line.stats.get("duels_won"),
             "won_contest": line.stats.get("dribbles_successful"),
         }
+        mark = marks.get(str(link["data-id"])) if link is not None else None
         rows.append(
             {
                 "player_id": f"ss{link['data-id']}" if link is not None else f"{names[side]}|{name}",
@@ -392,8 +479,73 @@ def parse_league_match(html: str) -> dict[str, Any] | None:
                 "team_name": names[side],
                 "position": POSITION_LETTER.get(position or ""),
                 **{k: v for k, v in values.items() if v is not None},
+                "started": mark["started"] if mark else None,
+                "shirt": mark["shirt"] if mark else None,
+                "formation": formations[0 if side == "h" else 1] if formations else None,
             }
         )
     if not rows:
         return None
-    return {"kickoff": kickoff, "home": names["h"], "away": names["a"], "players": rows}
+    return {
+        "kickoff": kickoff,
+        "home": names["h"],
+        "away": names["a"],
+        "players": rows,
+        # Lo demás de la misma página (cero pedidos nuevos): equipo, momentum, contexto y línea de tiempo.
+        "team_stats": _team_stats(soup),
+        "momentum": parse_momentum(html),
+        "formations": formations,
+        "half_time": _half_time(soup),
+        "venue": _venue(soup),
+        "events": _timeline(soup),
+    }
+
+
+# --- listado de partidos de la liga (desde nov-2026 /clubs/…/matches y /match/<id> piden un desafío) ------
+
+ROUND_RE = re.compile(r'data-href="[^"]*/matches\?round_id=(s?\d+)"')
+
+
+def league_rounds(html: str) -> list[str]:
+    """Fechas de la temporada en el selector de la página de partidos de la liga, hasta la elegida (la
+    última jugada): las siguientes son fixture sin jugar."""
+    soup = BeautifulSoup(html, "html.parser")
+    out = []
+    for option in soup.select("option[data-href]"):
+        found = ROUND_RE.search(str(option))
+        if found:
+            out.append(found.group(1))
+            if option.has_attr("selected"):
+                break
+    return list(dict.fromkeys(out))
+
+
+def round_matches(html: str) -> list[tuple[int, str, str, bool]]:
+    """(id, local, visitante, terminado) de cada partido listado en una fecha de la liga."""
+    soup = BeautifulSoup(html, "html.parser")
+    out = []
+    for a in soup.select("a.lh3m-r[href]"):
+        found = re.search(r"/match/(\d+)", str(a["href"]))
+        home, away = a.select_one("span.h"), a.select_one("span.a")
+        if found and home and away:
+            out.append(
+                (
+                    int(found.group(1)),
+                    home.get_text(strip=True),
+                    away.get_text(strip=True),
+                    "done" in a["class"],
+                )
+            )
+    return out
+
+
+def match_url(competition_slug: str, home: str, away: str, match_id: int) -> str:
+    """Dirección canónica de la página del partido (la de su `rel=canonical`): «/primera-division/
+    peñarol-v-central-español/19809498»."""
+    import urllib.parse
+
+    def slug(name: str) -> str:
+        return re.sub(r"\s+", "-", name.strip().lower())
+
+    path = urllib.parse.quote(f"{slug(home)}-v-{slug(away)}")
+    return f"{BASE_URL}/{competition_slug}/{path}/{match_id}"

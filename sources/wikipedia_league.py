@@ -13,6 +13,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date
+from typing import Any
 
 SOURCE = "wikipedia"
 BASE_URL = "https://es.wikipedia.org"
@@ -37,6 +38,19 @@ class WikiGame:
     home_goals: int
     away_goals: int
     venue: str | None
+    kickoff: str | None = None  # «HH:MM» hora local, si la tabla trae la columna «Hora»
+    referee: str | None = None
+
+
+@dataclass(frozen=True)
+class WikiFixture:
+    """Partido programado (sin resultado todavía) de las mismas tablas por fecha."""
+
+    round: int | None
+    match_date: date
+    home_team: str
+    away_team: str
+    kickoff: str | None
 
 
 def _norm(text: str) -> str:
@@ -137,9 +151,13 @@ def _date(text: str, season_year: int) -> date | None:
         return None
 
 
-def parse_games(wikitext: str, season_year: int) -> list[WikiGame]:
-    """Partidos jugados de las tablas por fecha (columnas Local, Resultado, Visitante y Fecha)."""
-    games = []
+HOUR_RE = re.compile(r"\b([01]?\d|2[0-3])[:.]([0-5]\d)\b")
+
+
+def _round_rows(wikitext: str, season_year: int) -> list[tuple[int | None, date, dict[str, str]]]:
+    """(fecha del torneo, día, celdas por columna) de cada fila de las tablas por fecha (columnas
+    Local, Resultado, Visitante y Fecha; Estadio, Hora y Árbitro si están)."""
+    out = []
     for body in TABLE_RE.findall(wikitext):
         headers, rows = table_rows(body)
         names = [_norm(h) for h in headers]
@@ -148,27 +166,146 @@ def parse_games(wikitext: str, season_year: int) -> list[WikiGame]:
         if not {"local", "resultado", "visitante", "fecha"} <= set(cols):
             continue
         title = ROUND_RE.search(" ".join(headers))
-        idx = {name: cols.index(name) for name in ("local", "resultado", "visitante", "fecha")}
-        venue_col = cols.index("estadio") if "estadio" in cols else None
+        need = max(cols.index(n) for n in ("local", "resultado", "visitante", "fecha"))
         for row in rows:
-            if len(row) <= max(idx.values()):
-                continue
-            score = SCORE_RE.match(row[idx["resultado"]])
-            day = _date(row[idx["fecha"]], season_year)
-            if not score or day is None:
-                continue  # sin jugar, suspendido o sin fecha legible
-            games.append(
-                WikiGame(
-                    round=int(title.group(1)) if title else None,
-                    match_date=day,
-                    home_team=row[idx["local"]],
-                    away_team=row[idx["visitante"]],
-                    home_goals=int(score.group(1)),
-                    away_goals=int(score.group(2)),
-                    venue=row[venue_col] if venue_col is not None and venue_col < len(row) else None,
-                )
+            day = _date(row[cols.index("fecha")], season_year) if len(row) > need else None
+            if day is not None:
+                cells = {c: row[i] for i, c in enumerate(cols) if i < len(row)}
+                out.append((int(title.group(1)) if title else None, day, cells))
+    return out
+
+
+def _hour(text: str | None) -> str | None:
+    m = HOUR_RE.search(text or "")
+    return f"{int(m.group(1)):02d}:{m.group(2)}" if m else None
+
+
+def parse_games(wikitext: str, season_year: int) -> list[WikiGame]:
+    """Partidos jugados de las tablas por fecha, con estadio, hora y árbitro si la tabla los trae."""
+    games = []
+    for rnd, day, cells in _round_rows(wikitext, season_year):
+        score = SCORE_RE.match(cells["resultado"])
+        if not score:
+            continue  # sin jugar o suspendido
+        games.append(
+            WikiGame(
+                round=rnd,
+                match_date=day,
+                home_team=cells["local"],
+                away_team=cells["visitante"],
+                home_goals=int(score.group(1)),
+                away_goals=int(score.group(2)),
+                venue=cells.get("estadio") or None,
+                kickoff=_hour(cells.get("hora")),
+                referee=cells.get("arbitro") or None,
             )
+        )
     return games
+
+
+def parse_fixtures(wikitext: str, season_year: int, today: date) -> list[WikiFixture]:
+    """Partidos de hoy en adelante todavía sin resultado (el próximo rival del escenario inicial)."""
+    return [
+        WikiFixture(
+            round=rnd,
+            match_date=day,
+            home_team=cells["local"],
+            away_team=cells["visitante"],
+            kickoff=_hour(cells.get("hora")),
+        )
+        for rnd, day, cells in _round_rows(wikitext, season_year)
+        if day >= today and not SCORE_RE.match(cells["resultado"]) and cells["local"] and cells["visitante"]
+    ]
+
+
+def _first_table_after(wikitext: str, headings: set[str]) -> str | None:
+    """Cuerpo de la primera tabla de la sección con alguno de esos títulos (en minúsculas, sin tildes)."""
+    # Sin comentarios: hay tablas que cierran con « -->|}» (la última fila comentada).
+    wikitext = re.sub(r"^\s+\|\}", "|}", re.sub(r"<!--.*?-->", "", wikitext, flags=re.S), flags=re.M)
+    for m in HEADING_RE.finditer(wikitext):
+        if _norm(clean(m.group(2))) in headings:
+            found = TABLE_RE.search(wikitext, m.end())
+            nxt = HEADING_RE.search(wikitext, m.end())
+            if found and (nxt is None or found.start() < nxt.start()):
+                return found.group(1)
+    return None
+
+
+CLUB_COLS = {"equipo", "club", "team"}
+CITY_COLS = {"ciudad", "city", "location", "localidad"}
+STADIUM_COLS = {"estadio", "estadio local", "stadium", "venue", "home ground"}
+CAPACITY_COLS = {"capacidad", "aforo", "capacity"}
+
+
+def parse_clubs(wikitext: str) -> dict[str, dict[str, Any]]:
+    """Ciudad, estadio y capacidad de cada club de la tabla de equipos participantes (es o en)."""
+    wikitext = re.sub(r"\{\{formatnum2?\|([\d.,]+)\}\}", r"\1", wikitext)  # «{{formatnum2|9100}}»
+    for body in TABLE_RE.findall(wikitext):
+        headers, rows = table_rows(body)
+        names = [_norm(h) for h in headers]
+        pick = {
+            key: next((i for i, n in enumerate(names) if n in options), None)
+            for key, options in (
+                ("team", CLUB_COLS),
+                ("city", CITY_COLS),
+                ("stadium", STADIUM_COLS),
+                ("capacity", CAPACITY_COLS),
+            )
+        }
+        if None in (pick["team"], pick["city"], pick["stadium"]):
+            continue
+        out: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            # Las plantillas de varias líneas («lista desplegable») suman celdas al final: sobran.
+            if len(row) <= max(i for i in pick.values() if i is not None) or not row[pick["team"]]:  # type: ignore[index]
+                continue
+            cap_col = pick["capacity"]
+            digits = re.sub(r"\D", "", row[cap_col].split("(")[0]) if cap_col is not None else ""
+            out[row[pick["team"]]] = {  # type: ignore[index]
+                "city": row[pick["city"]] or None,  # type: ignore[index]
+                "stadium": row[pick["stadium"]] or None,  # type: ignore[index]
+                "capacity": int(digits) if digits and 0 < int(digits) <= 200_000 else None,
+            }
+        if out:
+            return out
+    return {}
+
+
+# Secciones de rankings de jugadores → clave del ranking (las mismas que los de Promiedos).
+LEADER_SECTIONS = {
+    "goleadores": "goles",
+    "maximos goleadores": "goles",
+    "top goalscorers": "goles",
+    "top scorers": "goles",
+    "asistencias": "asistencias",
+    "maximos asistidores": "asistencias",
+    "maximos asistentes": "asistencias",
+    "top assists": "asistencias",
+}
+
+
+def parse_leaders(wikitext: str) -> list[tuple[str, int, str, str, int]]:
+    """(ranking, puesto, jugador, club, valor) de las tablas de goleadores y asistidores."""
+    out = []
+    for heading, stat in LEADER_SECTIONS.items():
+        body = _first_table_after(wikitext, {heading})
+        if body is None or any(r[0] == stat for r in out):
+            continue
+        headers, rows = table_rows(body)
+        names = [_norm(h) for h in headers]
+        player = next((i for i, n in enumerate(names) if n in {"jugador", "player"}), None)
+        team = next((i for i, n in enumerate(names) if n in {"equipo", "club", "team"}), None)
+        if player is None or team is None:
+            continue
+        found = []
+        for row in rows:
+            # El valor es el primer número después del club (la columna puede no tener título).
+            value = next((int(c) for c in row[max(player, team) + 1 :] if c.isdigit()), None)
+            if len(row) > max(player, team) and row[player] and value is not None:
+                found.append((row[player], row[team], value))
+        for name, club, value in found:
+            out.append((stat, 1 + sum(1 for *_, v in found if v > value), name, club, value))
+    return out
 
 
 # --- Tablas oficiales de la Wikipedia en inglés (módulo «Sports table», etapa 5j-12) ---------------

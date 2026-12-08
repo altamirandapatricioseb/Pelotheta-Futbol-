@@ -25,8 +25,15 @@ from sources.http_client import PoliteClient
 
 SOURCE = "transfermarkt_datasets"
 BASE = "https://pub-e682421888d945d684bcae8890b0ec20.r2.dev/data"
-COMPETITIONS = ("ARG1",)  # ligas del dataset que se cargan; sumar otras cuando entren equipos de otras ligas
-COUNTRY = {"ARG1": "Argentina"}  # país de cada liga cargada: «extranjero» es otra nacionalidad
+COMPETITIONS = ("ARG1",)  # la liga del modelo de Boca (analytics); el archivo por liga usa LEAGUES
+# Ligas del dataset que el exportador publica por liga: país (FIFA) y competición de la web.
+LEAGUES = {
+    "ARG1": ("ARG", "arg-liga-profesional-argentina"),
+    "BRA1": ("BRA", "bra-serie-a"),
+    "COL1": ("COL", "col-primera-a"),
+}
+# País de cada liga como lo escribe `country_of_citizenship` (en inglés): «extranjero» es otra nacionalidad.
+COUNTRY = {"ARG1": "Argentina", "BRA1": "Brazil", "COL1": "Colombia"}
 POSITIONS = {
     "Goalkeeper": "Arquero",
     "Defender": "Defensor",
@@ -94,13 +101,16 @@ def latest_valuations(rows: list[dict[str, str]]) -> dict[str, tuple[date, int]]
 
 
 def parse_players(
-    players: list[dict[str, str]], valuations: dict[str, tuple[date, int]], today: date
+    players: list[dict[str, str]],
+    valuations: dict[str, tuple[date, int]],
+    today: date,
+    competitions: tuple[str, ...] = COMPETITIONS,
 ) -> list[PoolPlayerRecord]:
-    """Jugadores con club actual en las ligas de `COMPETITIONS`."""
+    """Jugadores con club actual en las ligas de `competitions`."""
     out = []
     for r in players:
         competition = r.get("current_club_domestic_competition_id") or ""
-        if competition not in COMPETITIONS or not r.get("name"):
+        if competition not in competitions or not r.get("name"):
             continue
         val = valuations.get(r["player_id"])
         raw_value = r.get("market_value_in_eur") or ""
@@ -188,6 +198,23 @@ def valuation_history(rows: list[dict[str, str]], ids: set[str]) -> dict[str, li
 def fetch(client: PoliteClient, today: date) -> list[PoolPlayerRecord]:
     players = read_csv(client, "players")
     return parse_players(players, latest_valuations(read_csv(client, "player_valuations")), today)
+
+
+def history_rows(valuations: list[dict[str, str]], players: list[PoolPlayerRecord]) -> list[dict[str, Any]]:
+    """Historial de valuaciones de los jugadores dados (`league_market_value_history`): nombre, club
+    actual, fecha y valor. Sin la fecha de nacimiento ni el id del dataset."""
+    by_id = {p.ext_id: p for p in players}
+    return [
+        {
+            "player_name": by_id[pid].player_name,
+            "team_name": by_id[pid].team_name,
+            "date": d.isoformat(),
+            "value_eur": v,
+        }
+        for pid, history in valuation_history(valuations, set(by_id)).items()
+        for d, v in history
+        if v > 0
+    ]
 
 
 def dump(rows: list[PoolPlayerRecord]) -> list[dict[str, Any]]:

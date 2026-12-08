@@ -10,6 +10,7 @@ números cambian, cambia la conclusión. Acá no hay ninguna conclusión escrita
 from __future__ import annotations
 
 import csv
+import json
 import re
 from pathlib import Path
 from typing import Literal
@@ -18,6 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ROOT = Path(__file__).resolve().parent.parent
 CATALOG_PATH = ROOT / "data" / "conclusion_catalog.csv"
+# Copia de las reglas para la web: los clubes que no son Boca calculan sus conclusiones ahí, con las mismas
+# reglas. Se regenera con `python -m pipeline.conclusions`; un test falla si queda desfasada del CSV.
+WEB_RULES_PATH = ROOT / "web" / "lib" / "situations" / "conclusion-rules.json"
 
 Tone = Literal["positivo", "negativo", "neutral", ""]
 PLACEHOLDERS = frozenset({"valor", "referencia", "percentil", "n", "jugador"})
@@ -36,7 +40,8 @@ class Rule(BaseModel):
     clave_den: str = ""
     alcance: str
     factor: float = 1
-    unidad: Literal["pp", "%", "prop", "pp90", "x"]
+    # «min»: minutos por partido, sin decimales.
+    unidad: Literal["pp", "%", "prop", "pp90", "x", "min"]
     umbral_alto: float
     umbral_bajo: float
     minimo: float = 0
@@ -111,3 +116,12 @@ def to_payload(rules: list[Rule]) -> list[dict[str, object]]:
         }
         for order, r in enumerate(rules, start=1)
     ]
+
+
+def web_rules_json(rules: list[Rule]) -> str:
+    """Contenido de `WEB_RULES_PATH`: el mismo lote que recibe la base."""
+    return json.dumps(to_payload(rules), ensure_ascii=False, indent=2) + "\n"
+
+
+if __name__ == "__main__":
+    WEB_RULES_PATH.write_text(web_rules_json(load_rules()), encoding="utf-8", newline="\n")

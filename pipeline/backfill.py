@@ -27,6 +27,10 @@ partido desde 2018 en las ligas y copas de `bz.LEAGUES`. Igual que la exportaci�
 dataset privado y los perfiles (cálculo propio) al público. Gasta hasta `BZZOIRO_BUDGET` consultas por
 corrida y arma cada liga y temporada entera o nada: la caché no pasa de una corrida a la otra.
 
+Jugadores 2022–2024 de Uruguay, Paraguay, Bolivia y Venezuela (con API_FOOTBALL_KEY y el privado):
+API-Football, hasta `af.DAILY_BUDGET` consultas por día. Las respuestas quedan en la caché, que el
+workflow guarda entre corridas; cada temporada se publica cuando están todos sus partidos.
+
 Goleadores (antes de 2018, o en ligas sin Bzzoiro): las cajas `{{Partido}}` de Wikipedia en español y de
 sus anexos «Resultados» traen cada gol con el jugador y el minuto. Se cruzan con los resultados ya
 publicados (fecha y clubes) y van a `league_scorer` como una fila por goleador y partido, sin
@@ -62,6 +66,7 @@ from pipeline import league_team_match as ltm
 from pipeline import league_wikipedia as lw
 from pipeline.models import LeagueResultRecord
 from pipeline.season import SEASON_YEAR
+from sources import api_football as af
 from sources import bzzoiro as bz
 from sources import futbol_argentino as fa
 from sources import openfootball as of
@@ -340,6 +345,16 @@ def player_pending(
     ]
 
 
+def af_pending(published: dict[tuple[str, int], set[str]]) -> list[tuple[str, int]]:
+    """(liga, temporada) de API-Football sin perfiles publicados, de la más nueva a la más vieja."""
+    return [
+        (uid, year)
+        for year in reversed(af.SEASONS)
+        for uid in af.LEAGUES
+        if "league_player_profile" not in published.get((uid, year), set())
+    ]
+
+
 def season_players(client: bz.BzzoiroClient, uid: str, year: int, budget: int) -> tuple[Tables, int]:
     """Crudo y perfiles de una liga y temporada, entera o nada; y las consultas gastadas (aproximadas si
     Bzzoiro cortó a mitad de camino)."""
@@ -614,6 +629,7 @@ def run(
     clients: dict[str, PoliteClient],
     bzzoiro: bz.BzzoiroClient | None = None,
     budget: int = BZZOIRO_BUDGET,
+    api_football: tuple[PoliteClient, str] | None = None,
 ) -> list[tuple[str, int]]:
     """Arma lo que falta hasta `deadline` y lo escribe en `out_dir`; devuelve lo escrito."""
     current = current_club_names(manifest, read)
@@ -693,6 +709,23 @@ def run(
                 rows[view] += found
             written.append((uid, year))
             print(f"{uid} {year}: {len(tables['league_player_profile'])} jugadores.", file=sys.stderr)
+    af_budget = af.DAILY_BUDGET
+    for uid, year in af_pending(done(manifest)) if api_football is not None else []:
+        if time.monotonic() > deadline or af_budget <= 0:
+            break
+        try:
+            raw, used = af.season_rows(*api_football, uid, year, af_budget)
+        except Exception:  # cuota, plan o un partido raro: lo bajado queda en caché para mañana
+            ex.league_broke(uid)
+            break
+        af_budget -= used
+        profiles = lp.profiles(raw, year) if raw else []
+        if profiles:
+            tag = {"country_code": uid[:3].upper(), "competition_uid": uid}
+            rows["league_player_match"] += [{**r, **tag} for r in raw or []]
+            rows["league_player_profile"] += [{**p, **tag} for p in profiles]
+            written.append((uid, year))
+            print(f"{uid} {year}: {len(profiles)} jugadores (API-Football).", file=sys.stderr)
     if written:
         ex.export(lambda view: rows.get(view, []), out_dir, VIEWS + PLAYER_VIEWS + OWN_VIEWS)
     return sorted(set(written), key=written.index)
@@ -732,9 +765,11 @@ def main(argv: list[str] | None = None) -> int:
     bzzoiro = bz.BzzoiroClient(key) if key and private else None
     if bzzoiro is None:
         print("Aviso: sin BZZOIRO_API_KEY y HF_PRIVATE_DATASET_REPO no se suman jugadores.", file=sys.stderr)
+    af_key = os.environ.get("API_FOOTBALL_KEY", "")
     with contextlib.ExitStack() as stack:
         clients = {n: stack.enter_context(PoliteClient(n, deadline=deadline)) for n in names}
-        written = run(manifest, read, Path(args.out), deadline, clients, bzzoiro)
+        af_client = (stack.enter_context(PoliteClient(af.SOURCE)), af_key) if af_key and private else None
+        written = run(manifest, read, Path(args.out), deadline, clients, bzzoiro, api_football=af_client)
     print(f"{len(written)} temporadas nuevas.", file=sys.stderr)
     if written and args.push:
         has_private = any((Path(args.out) / "privado").glob("**/*.parquet"))

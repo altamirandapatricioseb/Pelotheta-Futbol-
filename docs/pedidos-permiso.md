@@ -40,8 +40,7 @@ con la matriz de Wikipedia.
    chat.
 3. En GitHub, en el repo: Settings → Secrets and variables → Actions → New repository secret. Nombre:
    `API_FOOTBALL_KEY`. Pegar la clave ahí.
-4. Avisar. Primero se prueba a mano `/status` para ver qué temporadas da el plan gratis. Después se arma
-   el backfill: 100 consultas por día, el crudo al privado y los derivados al público.
+4. Hecho: la clave ya estaba cargada y «Historial» la usa desde el 9-dic (ver 9f en el plan).
 
 Los términos de API-Football no dan licencia para publicar: el crudo queda en el privado y al público
 van solo los cálculos propios, igual que con Bzzoiro. Bzzoiro ya da jugadores desde 2018 con la clave

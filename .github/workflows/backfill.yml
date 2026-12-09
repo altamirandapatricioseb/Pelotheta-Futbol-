@@ -4,6 +4,7 @@
 # Comparte grupo con «Exportar Parquet»: nunca suben a la vez (las dos reescriben el manifest).
 # Resultados y tablas: fuentes abiertas. Jugadores 2018 en adelante: Bzzoiro, hasta 4400 consultas por día
 # (la exportación usa hasta 3000 de las 7500 del plan gratis); el crudo va al dataset privado.
+# Jugadores 2022–2024 de Uruguay, Paraguay, Bolivia y Venezuela: API-Football, 95 consultas por día.
 name: Historial
 
 on:
@@ -30,11 +31,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
       - run: uv sync --locked
+      # Respuestas de API-Football (100 consultas por día): pasan de una corrida a la otra.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: data/raw/cache/api_football
+          key: api-football-${{ github.run_id }}
+          restore-keys: api-football-
       - name: Bajar y subir lo que falta
         run: uv run python -m pipeline.backfill --out "$RUNNER_TEMP/parquet" --push --minutos "$MINUTOS"
         env:
           MINUTOS: ${{ inputs.minutos || '200' }} # la corrida diaria no trae inputs
           BZZOIRO_API_KEY: ${{ secrets.BZZOIRO_API_KEY }}
+          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_DATASET_REPO: ${{ secrets.HF_DATASET_REPO }}
           HF_PRIVATE_DATASET_REPO: ${{ secrets.HF_PRIVATE_DATASET_REPO }}

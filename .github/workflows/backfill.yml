@@ -1,10 +1,14 @@
 # Historial de temporadas pasadas (etapas 7 y 9 de docs/plan-escala-conmebol.md): pipeline/backfill.py.
-# Se lanza a mano. Es reanudable: lo ya publicado en Hugging Face no se vuelve a bajar, así que cada
-# corrida sigue donde cortó la anterior. Comparte grupo con «Exportar Parquet»: nunca suben a la vez
-# (las dos reescriben el manifest). Solo fuentes abiertas: no usa el dataset privado ni la caché diaria.
+# Corre sola todos los días y también a mano. Es reanudable: lo ya publicado en Hugging Face no se vuelve
+# a bajar, así que cada corrida sigue donde cortó la anterior; con todo publicado termina en minutos.
+# Comparte grupo con «Exportar Parquet»: nunca suben a la vez (las dos reescriben el manifest).
+# Resultados y tablas: fuentes abiertas. Jugadores 2018 en adelante: Bzzoiro, hasta 3500 consultas por día
+# (la exportación usa hasta 3000 de las 7500 del plan gratis); el crudo va al dataset privado.
 name: Historial
 
 on:
+  schedule:
+    - cron: '43 8 * * *' # 05:43 en Argentina, después de «Exportar Parquet»
   workflow_dispatch:
     inputs:
       minutos:
@@ -29,6 +33,8 @@ jobs:
       - name: Bajar y subir lo que falta
         run: uv run python -m pipeline.backfill --out "$RUNNER_TEMP/parquet" --push --minutos "$MINUTOS"
         env:
-          MINUTOS: ${{ inputs.minutos }}
+          MINUTOS: ${{ inputs.minutos || '200' }} # la corrida diaria no trae inputs
+          BZZOIRO_API_KEY: ${{ secrets.BZZOIRO_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_DATASET_REPO: ${{ secrets.HF_DATASET_REPO }}
+          HF_PRIVATE_DATASET_REPO: ${{ secrets.HF_PRIVATE_DATASET_REPO }}

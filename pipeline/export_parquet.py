@@ -418,13 +418,8 @@ def push(out: Path, public_repo: str, private_repo: str | None, token: str) -> N
     from huggingface_hub import HfApi
 
     api = HfApi(token=token)
-    keep_published(out / "publico", published_manifest(public_repo, token))
-    api.upload_folder(
-        repo_id=public_repo,
-        repo_type="dataset",
-        folder_path=out / "publico",
-        commit_message=f"Exportación schema_version {SCHEMA_VERSION}",
-    )
+    # Primero el privado: el manifest público es el checkpoint del historial, y una temporada que figura
+    # ahí sin su crudo no se vuelve a pedir.
     if private_repo:
         if not api.repo_info(private_repo, repo_type="dataset").private:
             raise SystemExit(f"{private_repo} no es privado: no se sube el crudo restringido")
@@ -435,6 +430,13 @@ def push(out: Path, public_repo: str, private_repo: str | None, token: str) -> N
             folder_path=out / "privado",
             commit_message=f"Exportación schema_version {SCHEMA_VERSION}",
         )
+    keep_published(out / "publico", published_manifest(public_repo, token))
+    api.upload_folder(
+        repo_id=public_repo,
+        repo_type="dataset",
+        folder_path=out / "publico",
+        commit_message=f"Exportación schema_version {SCHEMA_VERSION}",
+    )
 
 
 # El workflow corta a los 240 minutos: cada fase trabaja solo hasta su minuto límite desde el arranque

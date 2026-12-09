@@ -22,6 +22,11 @@ Fuentes, en orden de preferencia para los resultados de una liga y temporada:
 Antes de 2014 solo se buscan las ligas y años que alguna fuente cubre (hoy, Argentina). De las copas se
 publican solo resultados y fichas: una tabla única o situaciones de liga no tienen sentido en una copa.
 
+Jugadores (con BZZOIRO_API_KEY y HF_PRIVATE_DATASET_REPO): Bzzoiro tiene estadísticas por jugador y
+partido desde 2018 en las ligas y copas de `bz.LEAGUES`. Igual que la exportación diaria, el crudo va al
+dataset privado y los perfiles (cálculo propio) al público. Gasta hasta `BZZOIRO_BUDGET` consultas por
+corrida y arma cada liga y temporada entera o nada: la caché no pasa de una corrida a la otra.
+
 Uso:
     uv run python -m pipeline.backfill --out <carpeta> [--push] [--minutos 200]
 """
@@ -40,9 +45,11 @@ from pathlib import Path
 from typing import Any
 
 from pipeline import export_parquet as ex
+from pipeline import league_players as lp
 from pipeline import league_wikipedia as lw
 from pipeline.models import LeagueResultRecord
 from pipeline.season import SEASON_YEAR
+from sources import bzzoiro as bz
 from sources import futbol_argentino as fa
 from sources import openfootball as of
 from sources import sportspress as sp
@@ -69,6 +76,10 @@ HISTORY_TITLES: dict[str, list[tuple[str | None, str]]] = {
 MIN_GAMES = 60  # de un artículo leído a medias (Apertura 2022 de Bolivia: 16 de 240) no se usa nada
 VIEWS = ["league_result", "league_standing", "league_situation", "league_match_info", "league_leader"]
 Tables = dict[str, list[dict[str, Any]]]
+PLAYERS_FROM = 2018  # Bzzoiro: estadísticas por jugador desde 2018 (revisado el 8-dic-2026)
+BZZOIRO_BUDGET = 3500  # de 7500 consultas por día; la exportación diaria usa hasta 3000
+PLAYER_VIEWS = ["league_player_match", "league_player_profile"]
+PLAYER_LEAGUES = [uid for uid in bz.LEAGUES if uid != "csa-eliminatorias"]  # no va por temporada
 Games = list[tuple[str | None, WikiGame]]
 
 
@@ -285,16 +296,54 @@ def current_club_names(
     return out
 
 
+def player_pending(
+    published: dict[tuple[str, int], set[str]], last_year: int = SEASON_YEAR - 1
+) -> list[tuple[str, int]]:
+    """(liga, temporada) sin perfiles de jugadores publicados, de la más nueva a la más vieja."""
+    return [
+        (uid, year)
+        for year in range(last_year, PLAYERS_FROM - 1, -1)
+        for uid in PLAYER_LEAGUES
+        if "league_player_profile" not in published.get((uid, year), set())
+    ]
+
+
+def season_players(client: bz.BzzoiroClient, uid: str, year: int, budget: int) -> tuple[Tables, int]:
+    """Crudo y perfiles de una liga y temporada, entera o nada; y las consultas gastadas (aproximadas si
+    Bzzoiro cortó a mitad de camino)."""
+    events = lp.season_events(client, bz.LEAGUES[uid], year)
+    used = len(events) // lp.PAGE + 1
+    if not events or used + 2 * len(events) > budget:
+        return {}, used
+    report: dict[str, int] = {}
+    try:
+        raw = lp.collect(client, bz.LEAGUES[uid], year, report=report, events=events)
+    except bz.BzzoiroError as exc:
+        print(f"Aviso: Bzzoiro cortó {uid} {year} ({exc}).", file=sys.stderr)
+        return {}, used + 2 * len(events)
+    used += report.get("consultas_nuevas", 0)
+    profiles = lp.profiles(raw, year)
+    if not profiles:
+        return {}, used
+    tag = {"country_code": bz.country_of(uid), "competition_uid": uid}
+    return {
+        "league_player_match": [{**r, **tag} for r in raw],
+        "league_player_profile": [{**p, **tag} for p in profiles],
+    }, used
+
+
 def run(
     manifest: dict[str, Any] | None,
     read: Callable[[str], list[dict[str, Any]]],
     out_dir: Path,
     deadline: float,
     clients: dict[str, PoliteClient],
+    bzzoiro: bz.BzzoiroClient | None = None,
+    budget: int = BZZOIRO_BUDGET,
 ) -> list[tuple[str, int]]:
     """Arma lo que falta hasta `deadline` y lo escribe en `out_dir`; devuelve lo escrito."""
     current = current_club_names(manifest, read)
-    rows: Tables = {v: [] for v in VIEWS}
+    rows: Tables = {v: [] for v in VIEWS + PLAYER_VIEWS}
     written = []
     for uid, year in pending(done(manifest)):
         if time.monotonic() > deadline:
@@ -310,8 +359,27 @@ def run(
                 rows[view] += found
             written.append((uid, year))
             print(f"{uid} {year}: {len(tables.get('league_result', []))} partidos.", file=sys.stderr)
+    for uid, year in player_pending(done(manifest)) if bzzoiro is not None else []:
+        if time.monotonic() > deadline or budget < 2 * lp.PAGE:
+            print("Sin consultas o sin tiempo: los jugadores que faltan quedan para mañana.", file=sys.stderr)
+            break
+        try:
+            tables, used = season_players(bzzoiro, uid, year, budget)
+        except bz.BzzoiroError as exc:  # la lista de partidos no llegó
+            print(f"Aviso: Bzzoiro no tiene {uid} {year} ({exc}).", file=sys.stderr)
+            budget -= 1
+            continue
+        except Exception:
+            ex.league_broke(uid)
+            continue
+        budget -= used
+        if tables:
+            for view, found in tables.items():
+                rows[view] += found
+            written.append((uid, year))
+            print(f"{uid} {year}: {len(tables['league_player_profile'])} jugadores.", file=sys.stderr)
     if written:
-        ex.export(lambda view: rows.get(view, []), out_dir, VIEWS)
+        ex.export(lambda view: rows.get(view, []), out_dir, VIEWS + PLAYER_VIEWS)
     return written
 
 
@@ -344,12 +412,18 @@ def main(argv: list[str] | None = None) -> int:
 
     deadline = time.monotonic() + args.minutos * 60
     names = {wl.SOURCE, sp.SOURCE, sp.LIGAFUTVE_SOURCE, fa.SOURCE, of.SOURCE}
+    # El crudo de Bzzoiro solo puede ir al privado: sin él no se piden jugadores (se perderían).
+    key, private = os.environ.get("BZZOIRO_API_KEY", ""), os.environ.get("HF_PRIVATE_DATASET_REPO", "")
+    bzzoiro = bz.BzzoiroClient(key) if key and private else None
+    if bzzoiro is None:
+        print("Aviso: sin BZZOIRO_API_KEY y HF_PRIVATE_DATASET_REPO no se suman jugadores.", file=sys.stderr)
     with contextlib.ExitStack() as stack:
         clients = {n: stack.enter_context(PoliteClient(n, deadline=deadline)) for n in names}
-        written = run(manifest, read, Path(args.out), deadline, clients)
+        written = run(manifest, read, Path(args.out), deadline, clients, bzzoiro)
     print(f"{len(written)} temporadas nuevas.", file=sys.stderr)
     if written and args.push:
-        ex.push(Path(args.out), repo, None, token)  # solo fuentes abiertas: nada va al privado
+        has_private = any((Path(args.out) / "privado").glob("**/*.parquet"))
+        ex.push(Path(args.out), repo, private if has_private else None, token)
     return 1 if ex.LEAGUE_ERRORS else 0
 
 

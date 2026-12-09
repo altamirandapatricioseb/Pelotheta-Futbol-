@@ -126,21 +126,8 @@ GOALKEEPER_STATS = {"saves", "goals_prevented", "accurate_pass"}
 OUTFIELD_STATS = set(KEY_STATS) - {"saves", "goals_prevented"}
 
 
-def collect(
-    client: bz.BzzoiroClient,
-    league_id: int,
-    season_year: int,
-    max_new: int | None = None,
-    report: dict[str, int] | None = None,
-    extras: dict[str, list[dict[str, Any]]] | None = None,
-    league_uid: str = "",
-) -> list[dict[str, Any]]:
-    """Filas crudas jugador × partido de los partidos terminados de la temporada.
-
-    `max_new`: tope de consultas nuevas (las que no están en caché) en esta corrida; los partidos que
-    no entran se piden en la próxima (la caché se guarda entre corridas). `report` recibe partidos,
-    pendientes y consultas nuevas, para la cobertura. Con `extras` (y `league_uid`) suma ahí las tablas
-    privadas del partido (`collect_extras`) con lo que sobre del tope."""
+def season_events(client: bz.BzzoiroClient, league_id: int, season_year: int) -> list[bz.LeagueEvent]:
+    """Partidos terminados de la temporada (una consulta cada `PAGE` partidos, sin caché)."""
     events: list[bz.LeagueEvent] = []
     offset = 0
     while True:
@@ -150,6 +137,7 @@ def collect(
                 "league_id": league_id,
                 "status": "finished",
                 "date_from": f"{season_year}-01-01",
+                "date_to": f"{season_year + 1}-01-01",  # sin tope, 2018 recorre hasta hoy
                 "limit": PAGE,
                 "offset": offset,
             },
@@ -157,7 +145,27 @@ def collect(
         events.extend(bz.parse_league_events(page, season_year))
         offset += PAGE
         if not page.get("next"):
-            break
+            return events
+
+
+def collect(
+    client: bz.BzzoiroClient,
+    league_id: int,
+    season_year: int,
+    max_new: int | None = None,
+    report: dict[str, int] | None = None,
+    extras: dict[str, list[dict[str, Any]]] | None = None,
+    league_uid: str = "",
+    events: list[bz.LeagueEvent] | None = None,
+) -> list[dict[str, Any]]:
+    """Filas crudas jugador × partido de los partidos terminados de la temporada.
+
+    `max_new`: tope de consultas nuevas (las que no están en caché) en esta corrida; los partidos que
+    no entran se piden en la próxima (la caché se guarda entre corridas). `report` recibe partidos,
+    pendientes y consultas nuevas, para la cobertura. Con `extras` (y `league_uid`) suma ahí las tablas
+    privadas del partido (`collect_extras`) con lo que sobre del tope. `events`: los partidos ya listados."""
+    if events is None:
+        events = season_events(client, league_id, season_year)
     rows = []
     new = pending = 0
     for e in events:

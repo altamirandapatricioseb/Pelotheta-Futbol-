@@ -7,6 +7,7 @@ import re
 import time
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pyarrow.parquet as pq
 import pytest
@@ -229,3 +230,46 @@ def test_the_workflow_shares_the_export_lock_and_uploads_before_the_timeout() ->
     timeout = int(re.search(r"timeout-minutes: (\d+)", workflow).group(1))
     default = int(re.search(r"default: '(\d+)'", workflow).group(1))
     assert default + 30 <= timeout  # margen para escribir y subir
+
+
+class FakeBzzoiro:
+    """Seis partidos de 2024 con un jugador de 90 minutos; cuenta las consultas."""
+
+    def __init__(self, cache_dir: Path) -> None:
+        self.cache_dir, self.calls = cache_dir, 0
+
+    def get(self, path: str, params: Any = None, cache_key: str | None = None) -> dict[str, Any]:
+        self.calls += 1
+        if path == "/api/v2/events/":
+            year = int(params["date_from"][:4])
+            ev = [
+                {"id": i, "event_date": f"{year}-03-0{i}T20:00:00+00:00", "status": "finished"}
+                for i in range(1, 7)
+            ]
+            return {"results": ev if year == 2024 else [], "next": None}
+        if path.endswith("/lineups/"):
+            side = {"team_name": "Flamengo", "players": [{"id": 7, "name": "Pedro", "position": "F"}]}
+            return {"lineups": {"home": side}}
+        return {"player_stats": [{"player_id": 7, "minutes_played": 90, "goals": 1, "touches": 30}]}
+
+
+def test_players_of_a_past_season_go_whole_with_the_raw_private(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bf, "pending", lambda published: [])
+    monkeypatch.setattr(bf, "PLAYER_LEAGUES", ["bra-serie-a"])
+    client = FakeBzzoiro(tmp_path / "cache")
+    # Sin consultas para la temporada entera no se pide ningún partido: solo la lista.
+    assert bf.season_players(client, "bra-serie-a", 2024, budget=12) == ({}, 1)  # type: ignore[arg-type]
+    assert bf.run(None, lambda r: [], tmp_path / "a", time.monotonic() + 60, {}, client, budget=10) == []  # type: ignore[arg-type]
+    assert client.calls == 1
+    written = bf.run(None, lambda r: [], tmp_path, time.monotonic() + 60, {}, client)  # type: ignore[arg-type]
+    assert written == [("bra-serie-a", 2024)]
+    part = "pais=BRA/liga=bra-serie-a/temporada=2024"
+    profile = pq.read_table(tmp_path / "publico" / part / "league_player_profile.parquet").to_pylist()
+    assert [(p["player_name"], p["minutes"]) for p in profile] == [("Pedro", 540)]
+    assert (tmp_path / "privado" / part / "league_player_match.parquet").exists()
+    assert not (tmp_path / "publico" / part / "league_player_match.parquet").exists()
+    published = {("bra-serie-a", 2024): {"league_player_profile"}}
+    assert ("bra-serie-a", 2024) not in bf.player_pending(published)
+    assert bf.player_pending({})[-1] == ("bra-serie-a", bf.PLAYERS_FROM)

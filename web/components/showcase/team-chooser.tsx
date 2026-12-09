@@ -1,18 +1,16 @@
 'use client';
 
-// Selector de equipo en tres pantallas: país, categoría y equipo. Cada paso es una URL
-// (/elegir?pais=…&categoria=…&equipo=…), así que el botón «atrás» funciona y se puede compartir.
-// Lo que no tiene datos se ve pero no se puede elegir. Al elegir el equipo se entra directo a las
-// interfaces: desde el header se navegan todas.
+// Selector de equipo en cuatro pantallas: país, categoría, equipo y temporada. Cada paso es una URL
+// (/elegir?pais=…&categoria=…&equipo=…&temporada=…), así que el botón «atrás» funciona y se puede
+// compartir. Lo que no tiene datos se ve pero no se puede elegir. Con la temporada se entra a las
+// interfaces por /elegir/entrar, que fija club y temporada en el servidor.
 
 import { AnimatePresence, motion, MotionConfig, stagger, type Variants } from 'motion/react';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { useEffect } from 'react';
 
 import { categoryAvailable, countryAvailable, resolveChoice, type Category, type Country } from '@/config/teams';
-
-import { TEAM_COOKIE } from '@/lib/team-cookie';
 
 import { SEASON } from '@/lib/season';
 
@@ -68,23 +66,25 @@ function Tile({ name, meta, href, available, code }: TileProps) {
 
 const plural = (n: number, one: string, many: string) => `${String(n)} ${n === 1 ? one : many}`;
 
-export function TeamChooser({ countries }: { countries: readonly Country[] }) {
+export function TeamChooser({ countries, seasons }: { countries: readonly Country[]; seasons: readonly number[] }) {
   const params = useSearchParams();
-  const router = useRouter();
   const { country, category, team } = resolveChoice(
     params.get('pais'),
     params.get('categoria'),
     params.get('equipo'),
     countries,
   );
-  // El equipo elegido queda en una cookie para todas las interfaces; refresh repinta el header.
+  // Con una sola temporada con datos (la en curso) no hay nada que elegir.
+  const picked = Number(params.get('temporada'));
+  const season = seasons.includes(picked) ? picked : seasons.length < 2 ? SEASON : null;
+  // Navegación completa: el servidor fija las cookies y no se reusa la página guardada del club anterior.
   useEffect(() => {
-    if (!team) return;
-    document.cookie = `${TEAM_COOKIE}=${team.slug}; path=/; max-age=31536000; samesite=lax`;
-    router.replace('/graficos');
-  }, [team, router]);
-  const step = team ? 3 : category ? 2 : country ? 1 : 0;
-  const title = ['Elegí el país', 'Elegí la categoría', 'Elegí el equipo', team?.name ?? ''][step] ?? '';
+    if (team && season !== null)
+      window.location.replace(`/elegir/entrar?equipo=${team.slug}&temporada=${String(season)}`);
+  }, [team, season]);
+  const step = team ? (season === null ? 3 : 4) : category ? 2 : country ? 1 : 0;
+  const title =
+    ['Elegí el país', 'Elegí la categoría', 'Elegí el equipo', 'Elegí la temporada', team?.name ?? ''][step] ?? '';
 
   const crumbs: { label: string; href: string }[] = [
     { label: 'País', href: '/elegir' },
@@ -92,15 +92,29 @@ export function TeamChooser({ countries }: { countries: readonly Country[] }) {
     ...(country && category
       ? [{ label: category.name, href: `/elegir?pais=${country.slug}&categoria=${category.slug}` }]
       : []),
+    ...(country && category && team
+      ? [{ label: team.name, href: `/elegir?pais=${country.slug}&categoria=${category.slug}&equipo=${team.slug}` }]
+      : []),
   ];
 
   const tiles = (c?: Country, k?: Category) => {
+    if (c && k && team) {
+      return seasons.map((y) => (
+        <Tile
+          key={y}
+          name={String(y)}
+          meta={y === SEASON ? 'En curso' : 'Temporada cerrada'}
+          href={`/elegir?pais=${c.slug}&categoria=${k.slug}&equipo=${team.slug}&temporada=${String(y)}`}
+          available
+        />
+      ));
+    }
     if (c && k) {
       return k.teams.map((t) => (
         <Tile
           key={t.slug}
           name={t.name}
-          meta={`Temporada ${String(SEASON)}`}
+          meta="Con datos"
           href={`/elegir?pais=${c.slug}&categoria=${k.slug}&equipo=${t.slug}`}
           available={t.available}
         />
@@ -145,7 +159,7 @@ export function TeamChooser({ countries }: { countries: readonly Country[] }) {
                   transition={{ duration: 0.35, ease: EASE }}
                 >
                   {i > 0 ? <span aria-hidden="true">/</span> : null}
-                  {i === crumbs.length - 1 && step === 3 ? (
+                  {i === crumbs.length - 1 && step === 4 ? (
                     <span>{c.label}</span>
                   ) : (
                     <Link href={c.href} className="focus-ring">
@@ -157,8 +171,8 @@ export function TeamChooser({ countries }: { countries: readonly Country[] }) {
             </AnimatePresence>
           </ol>
           <p className="show-steps">
-            <span className="sr-only">Paso {String(Math.min(step + 1, 3))} de 3</span>
-            {[0, 1, 2].map((i) => (
+            <span className="sr-only">Paso {String(Math.min(step + 1, 4))} de 4</span>
+            {[0, 1, 2, 3].map((i) => (
               <i key={i} data-on={i <= step || undefined} aria-hidden="true" />
             ))}
           </p>
@@ -167,7 +181,7 @@ export function TeamChooser({ countries }: { countries: readonly Country[] }) {
         <AnimatePresence mode="wait" initial={false}>
           <motion.section key={step} variants={SCREEN} initial="hidden" animate="show" exit="exit" aria-live="polite">
             <h1 className="show-title">{title}</h1>
-            {step < 3 ? (
+            {step < 4 ? (
               <ul className="show-tiles">{tiles(country, category)}</ul>
             ) : (
               // Hasta que llegan las interfaces del club (lectura del Parquet en el servidor).

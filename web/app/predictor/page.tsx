@@ -7,7 +7,7 @@ import { ErrorNotice } from '@/components/error-notice';
 import { ModelHeader } from '@/components/models/common';
 import { PredictorView } from '@/components/models/predictor-view';
 import { getModelRun, getPredictions, getStatTests } from '@/lib/data/models';
-import { getSelectedSeason } from '@/lib/selected-season';
+import { getSelectedSeason, requireLiveSeason } from '@/lib/selected-season';
 import { getSelectedTeam } from '@/lib/selected-team';
 
 export const metadata: Metadata = {
@@ -16,6 +16,7 @@ export const metadata: Metadata = {
 };
 
 export default async function PredictorPage() {
+  await requireLiveSeason();
   const [team, season] = await Promise.all([getSelectedTeam(), getSelectedSeason()]);
   const [run, data, tests, matches] = await Promise.all([
     getModelRun(team, 'predictor_partido'),

@@ -2,9 +2,11 @@ import { FreshnessStrip } from '@/components/header/freshness-strip';
 import { UpdatePanel } from '@/components/update/update-panel';
 import { getFreshness } from '@/lib/data/freshness';
 import { getUpdateStatus } from '@/lib/update/status';
+import { requireLiveSeason } from '@/lib/selected-season';
 
 /** Interfaz 6: un botón que vuelve a correr el scraping, carga la base y refresca la web. */
 export default async function Page() {
+  await requireLiveSeason();
   const [freshness, status] = await Promise.all([getFreshness(), getUpdateStatus()]);
   return (
     <div className="grid gap-6">

@@ -26,7 +26,15 @@ import {
   readScoped,
   slug,
 } from '@/lib/data/parquet';
-import { type LeaguePlayer, mergeLeague, profileStats, seasonStats, type StatLine } from '@/lib/models/league-market';
+import {
+  carryOver,
+  type LeaguePlayer,
+  mergeLeague,
+  profileStats,
+  seasonStats,
+  type StatLine,
+} from '@/lib/models/league-market';
+import { SEASON, withPreviousSeason } from '@/lib/season';
 import { backtestMetrics, goalsOnlyModel, outcomes, scoreMatrix } from '@/lib/models/predictor';
 import { dedupeGames, statTests } from '@/lib/models/stat-tests';
 import { type Candidate, type Feature, fitAlternatives } from '@/lib/models/styles';
@@ -177,10 +185,19 @@ const context = cache(async (uid: string): Promise<ClubContext | null> => {
   return ctx.data;
 });
 
-/** Filas de una tabla en la partición de la liga del club (no las de otras ligas del país ni de copas). */
-async function leagueRows<T>(ctx: ClubContext, tabla: string, schema: z.ZodType<T>, priv = false): Promise<T[]> {
+/** Filas de una tabla en la partición de la liga del club (no las de otras ligas del país ni de copas). Los
+ * modelos son de la temporada en curso, sea cual sea la elegida en el selector. */
+async function leagueRows<T>(
+  ctx: ClubContext,
+  tabla: string,
+  schema: z.ZodType<T>,
+  priv = false,
+  season: number = SEASON,
+): Promise<T[]> {
   if (!ctx.league) return [];
-  return (await readScoped(ctx.uid, tabla, schema, { priv })).filter((x) => x.league === ctx.league).map((x) => x.row);
+  return (await readScoped(ctx.uid, tabla, schema, { priv, season }))
+    .filter((x) => x.league === ctx.league)
+    .map((x) => x.row);
 }
 
 /** Con varias temporadas en la tabla, la más nueva (las filas sin temporada se quedan). */
@@ -235,13 +252,19 @@ async function leagueRun(ctx: ClubContext, model: ModelName): Promise<ModelRun |
     : null;
 }
 
-/** Crudo de Bzzoiro de la liga (privado): sin HF_TOKEN o sin archivo, vacío. */
+/** Crudo de Bzzoiro de la liga (privado): sin HF_TOKEN o sin archivo, vacío. Hasta junio suma la temporada
+ * anterior (con pocos partidos jugados el pool es chico), solo de los jugadores que siguen en la liga y con su
+ * club de hoy: nunca aparece alguien que ya no está. */
 const privateMatches = cache(async (uid: string): Promise<Record<string, unknown>[]> => {
   if (!process.env.HF_TOKEN) return [];
   const ctx = await context(uid);
   if (!ctx) return [];
   try {
-    return await leagueRows(ctx, 'league_player_match', playerMatchSchema, true);
+    const [now, before] = await Promise.all([
+      leagueRows(ctx, 'league_player_match', playerMatchSchema, true),
+      withPreviousSeason() ? leagueRows(ctx, 'league_player_match', playerMatchSchema, true, SEASON - 1) : [],
+    ]);
+    return [...now, ...carryOver(now, before)];
   } catch {
     return []; // sin el privado se sigue con lo público
   }

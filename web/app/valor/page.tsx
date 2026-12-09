@@ -7,6 +7,7 @@ import { ModelHeader } from '@/components/models/common';
 import { ValueView } from '@/components/models/value-view';
 import { getMarketValues, getModelRun } from '@/lib/data/models';
 import { getSelectedTeam } from '@/lib/selected-team';
+import { requireLiveSeason } from '@/lib/selected-season';
 
 export const metadata: Metadata = {
   description:
@@ -14,6 +15,7 @@ export const metadata: Metadata = {
 };
 
 export default async function ValorPage() {
+  await requireLiveSeason();
   const team = await getSelectedTeam();
   const [run, values] = await Promise.all([getModelRun(team, 'valor_mercado'), getMarketValues(team)]);
   return (

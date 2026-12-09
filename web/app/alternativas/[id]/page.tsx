@@ -9,6 +9,7 @@ import { getPlayerMaster } from '@/lib/data/players';
 import { parseId } from '@/lib/models/ids';
 import { MIN_MINUTES, playerFacts } from '@/lib/models/styles';
 import { getSelectedTeam } from '@/lib/selected-team';
+import { requireLiveSeason } from '@/lib/selected-season';
 
 export const metadata: Metadata = {
   description: 'Desglose de una alternativa: perfil, qué se gana y qué se pierde, y precio contra parecido.',
@@ -22,6 +23,7 @@ interface PageProps {
 const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 
 export default async function AlternativaPage({ params, searchParams }: PageProps) {
+  await requireLiveSeason();
   const [team, { id }, raw] = await Promise.all([getSelectedTeam(), params, searchParams]);
   const playerId = parseId(id);
   const [run, data, values, master] = await Promise.all([

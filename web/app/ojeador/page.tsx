@@ -8,6 +8,7 @@ import { loadScouting } from '@/lib/data/scouting';
 import { marketStats } from '@/lib/models/market-stats';
 import { GROUPS, type Group, scoutReports } from '@/lib/models/scouting';
 import { getSelectedTeam } from '@/lib/selected-team';
+import { requireLiveSeason } from '@/lib/selected-season';
 
 export const metadata: Metadata = {
   description:
@@ -15,6 +16,7 @@ export const metadata: Metadata = {
 };
 
 export default async function OjeadorPage() {
+  await requireLiveSeason();
   const team = await getSelectedTeam();
   const loaded = await loadScouting(team);
   if (!loaded.ok) {

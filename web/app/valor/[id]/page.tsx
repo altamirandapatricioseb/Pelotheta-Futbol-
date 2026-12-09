@@ -9,12 +9,14 @@ import { getPlayerMaster } from '@/lib/data/players';
 import { parseId } from '@/lib/models/ids';
 import { getSelectedTeam } from '@/lib/selected-team';
 import { findByName } from '@/lib/stats/player-match';
+import { requireLiveSeason } from '@/lib/selected-season';
 
 export const metadata: Metadata = {
   description: 'Valor de mercado de un jugador: cuánto se esperaría y por qué, su historial y sus comparables.',
 };
 
 export default async function ValorJugadorPage({ params }: { params: Promise<{ id: string }> }) {
+  await requireLiveSeason();
   const [team, { id }] = await Promise.all([getSelectedTeam(), params]);
   const playerId = parseId(id);
   const [run, values, pool, master] = await Promise.all([

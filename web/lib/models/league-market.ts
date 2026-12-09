@@ -166,3 +166,26 @@ export function mergeLeague(
   }
   return out;
 }
+
+const playerKey = (r: Record<string, unknown>) =>
+  typeof r.player_id === 'string' || typeof r.player_id === 'number'
+    ? `id:${String(r.player_id)}`
+    : `n:${String(r.player_name)}`;
+
+/** Filas de la temporada anterior que siguen sirviendo: solo de jugadores que juegan esta temporada, con su club
+ * de hoy (el del partido más nuevo). Quien se fue de la liga no aparece. */
+export function carryOver(
+  now: readonly Record<string, unknown>[],
+  before: readonly Record<string, unknown>[],
+): Record<string, unknown>[] {
+  const club = new Map<string, { team: unknown; date: string }>();
+  for (const r of now) {
+    const date = typeof r.match_date === 'string' ? r.match_date : '';
+    const k = playerKey(r);
+    if ((club.get(k)?.date ?? '') <= date) club.set(k, { team: r.team_name, date });
+  }
+  return before.flatMap((r) => {
+    const found = club.get(playerKey(r));
+    return found ? [{ ...r, team_name: found.team }] : [];
+  });
+}

@@ -11,6 +11,7 @@ import { getPlayerMaster } from '@/lib/data/players';
 import { parseId } from '@/lib/models/ids';
 import { playerFacts } from '@/lib/models/styles';
 import { getSelectedTeam } from '@/lib/selected-team';
+import { requireLiveSeason } from '@/lib/selected-season';
 
 export const metadata: Metadata = {
   description:
@@ -22,6 +23,7 @@ interface PageProps {
 }
 
 export default async function AlternativasPage({ searchParams }: PageProps) {
+  await requireLiveSeason();
   const [team, raw] = await Promise.all([getSelectedTeam(), searchParams]);
   const requested = parseId(Array.isArray(raw.jugador) ? raw.jugador[0] : raw.jugador);
   const [run, data, values, master, catalog] = await Promise.all([

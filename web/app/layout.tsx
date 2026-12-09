@@ -10,6 +10,7 @@ import { SiteHeader } from '@/components/header/site-header';
 import { MotionProvider } from '@/components/motion-provider';
 import { listSeasons } from '@/lib/data/parquet';
 import { getSelectedSeason } from '@/lib/selected-season';
+import { SEASON } from '@/lib/season';
 import { getSelectedTeam } from '@/lib/selected-team';
 import { THEME_COOKIE } from '@/lib/theme';
 import { siteDescription, SYSTEM_NAME } from '@/config/brand';
@@ -78,6 +79,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
           <SiteHeader
             teamMark={<TeamMark name={team.name} />}
             systemMark={<SystemMark />}
+            past={season !== SEASON}
             seasonPicker={
               <Suspense>
                 <Seasons uid={team.uid} selected={season} />

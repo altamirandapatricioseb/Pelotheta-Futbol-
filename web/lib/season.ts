@@ -9,9 +9,9 @@ export function currentSeason(today: Date = new Date()): number {
 export const SEASON = currentSeason();
 
 // Selector de temporada (etapas 7 y 9): cookie como la del club, la misma para todos los clubes. El
-// historial abierto arranca en 2014 (pipeline/backfill.py).
+// historial abierto arranca en 1985 (pipeline/backfill.py, FIRST_YEAR).
 export const SEASON_COOKIE = 'temporada';
-export const FIRST_SEASON = 2014;
+export const FIRST_SEASON = 1985;
 
 /** Año de la cookie o de la URL; la temporada en curso si falta o no es un año del archivo. */
 export function parseSeason(raw: string | null | undefined, current: number = SEASON): number {
@@ -27,3 +27,6 @@ export function inSeason(ruta: string, season: number, current: number = SEASON)
   const year = Number(found[1]);
   return season === current ? year >= current : year === season;
 }
+
+/** ¿Los modelos suman la temporada anterior? De febrero a junio: con pocos partidos, el pool de la liga es chico. */
+export const withPreviousSeason = (today: Date = new Date()): boolean => today.getMonth() >= 1 && today.getMonth() <= 5;

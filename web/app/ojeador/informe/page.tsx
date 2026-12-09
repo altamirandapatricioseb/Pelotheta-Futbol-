@@ -11,6 +11,7 @@ import { marketStats } from '@/lib/models/market-stats';
 import { scoutReports } from '@/lib/models/scouting';
 import { getSelectedTeam } from '@/lib/selected-team';
 import { type PlayerRow, playerValue, rankAndPercentile } from '@/lib/stats/catalog';
+import { requireLiveSeason } from '@/lib/selected-season';
 
 export const metadata: Metadata = {
   description:
@@ -59,6 +60,7 @@ function median(xs: number[]): number | null {
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 export default async function InformePage({ searchParams }: PageProps) {
+  await requireLiveSeason();
   const [team, raw] = await Promise.all([getSelectedTeam(), searchParams]);
   const name = first(raw.jugador);
   const club = first(raw.club);

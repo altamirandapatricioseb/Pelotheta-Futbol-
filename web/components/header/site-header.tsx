@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
-import { INTERFACES, isActive } from '@/config/navigation';
+import { interfacesFor, isActive } from '@/config/navigation';
 
 import { InterfaceIcon } from './interface-icon';
 import { ThemeToggle } from './theme-toggle';
@@ -16,6 +16,8 @@ interface SiteHeaderProps {
   systemMark: React.ReactNode;
   /** Selector de temporada, el mismo para todos los clubes. */
   seasonPicker?: React.ReactNode;
+  /** Temporada cerrada elegida: sin las pestañas de modelos ni Actualizar. */
+  past?: boolean;
 }
 
 const UNDERLINE_SPRING = { type: 'spring', stiffness: 420, damping: 36 } as const;
@@ -25,7 +27,8 @@ const UNDERLINE_SPRING = { type: 'spring', stiffness: 420, damping: 36 } as cons
  * pestañas con `layoutId`. La última actualización y el estado de la fuente se muestran solo en
  * Actualizar (pedido del dueño, 28-oct).
  */
-export function SiteHeader({ teamMark, systemMark, seasonPicker }: SiteHeaderProps) {
+export function SiteHeader({ teamMark, systemMark, seasonPicker, past = false }: SiteHeaderProps) {
+  const tabs = interfacesFor(past);
   const pathname = usePathname();
   const [compact, setCompact] = useState(false);
   // Sin equipo elegido no hay header: la portada y el selector llevan su propia barra (LandingBar).
@@ -63,7 +66,7 @@ export function SiteHeader({ teamMark, systemMark, seasonPicker }: SiteHeaderPro
 
         <nav aria-label="Interfaces" className="site-header__nav">
           <ul className="flex h-full items-stretch gap-1">
-            {INTERFACES.map((item) => {
+            {tabs.map((item) => {
               const active = isActive(pathname, item.href);
               return (
                 <li key={item.href} className="relative">
@@ -110,7 +113,7 @@ export function SiteHeader({ teamMark, systemMark, seasonPicker }: SiteHeaderPro
       {menuOpen ? (
         <nav id="menu-movil" aria-label="Interfaces en el celular" className="mobile-menu">
           <ul>
-            {INTERFACES.map((item) => {
+            {tabs.map((item) => {
               const active = isActive(pathname, item.href);
               return (
                 <li key={item.href}>

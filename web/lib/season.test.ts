@@ -12,7 +12,8 @@ describe('temporada en curso', () => {
 describe('temporada elegida', () => {
   it('acepta años del archivo y cae en la en curso con lo demás', () => {
     expect(parseSeason('2019', 2026)).toBe(2019);
-    expect(parseSeason('2013', 2026)).toBe(2026);
+    expect(parseSeason('1998', 2026)).toBe(1998);
+    expect(parseSeason('1984', 2026)).toBe(2026);
     expect(parseSeason('2027', 2026)).toBe(2026);
     expect(parseSeason('19', 2026)).toBe(2026);
     expect(parseSeason(undefined, 2026)).toBe(2026);

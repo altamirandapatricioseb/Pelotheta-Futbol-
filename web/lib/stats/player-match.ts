@@ -54,8 +54,11 @@ export interface SheetRow {
   name: string;
   position: string | null;
   age: number | null;
-  started: boolean;
+  /** null: la fuente no lo informa (goleadores de Wikipedia). */
+  started: boolean | null;
   minutes: number;
+  /** Solo goleadores, sin minutos (Wikipedia, temporadas viejas): jugó, aunque no se sepa cuánto. */
+  scorerOnly?: boolean;
   goals: number;
   /** null: la planilla de esa liga no informa asistencias (Primera B, Federal A). */
   assists: number | null;
@@ -282,7 +285,7 @@ export function matchStats(
   const started = sheet ? sheet.started : rawStarted;
   const on = spell(started, minutes, sheet);
   const complete = on !== null && on[0] === 0 && on[1] >= END;
-  out.appearances = minutes > 0 ? 1 : 0;
+  out.appearances = minutes > 0 || sheet?.scorerOnly ? 1 : 0;
   if (started !== null) {
     const s = started ? 1 : 0;
     Object.assign(out, {

@@ -183,7 +183,7 @@ export async function getPlayerPositions(team: SelectedTeam): Promise<DataResult
     const mine = nameMatcher(ctx?.names ?? []);
     const games = new Map<string, { position: string | null; started: boolean }[]>();
     for (const s of sheets) {
-      if (!mine(s.team)) continue;
+      if (!mine(s.team) || s.started === null) continue; // un goleador sin planilla no dice dónde jugó
       const key = searchable(s.name);
       games.set(key, [...(games.get(key) ?? []), { position: s.formation, started: s.started }]);
     }

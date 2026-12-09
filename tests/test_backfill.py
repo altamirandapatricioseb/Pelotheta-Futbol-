@@ -18,6 +18,7 @@ from pipeline.season import SEASON_YEAR
 from sources import futbol_argentino as fa
 from sources import openfootball as of
 from sources import sportspress as sp
+from sources import wikipedia_matches as wm
 from sources.wikipedia_league import WikiGame
 
 OPENFOOTBALL = """= Colombia Primera A 2023
@@ -273,3 +274,80 @@ def test_players_of_a_past_season_go_whole_with_the_raw_private(
     published = {("bra-serie-a", 2024): {"league_player_profile"}}
     assert ("bra-serie-a", 2024) not in bf.player_pending(published)
     assert bf.player_pending({})[-1] == ("bra-serie-a", bf.PLAYERS_FROM)
+
+
+BOX = """== Fecha 1 ==
+{{Partido
+| local = [[Club Atlético Vélez Sarsfield|Vélez Sarsfield]]
+| resultado = 2:1''' (0:0)
+| visita = [[Club Atlético Aldosivi|Aldosivi]]
+| fecha = 13 de febrero de 2015, 18:00
+| goleslocal =
+* [[Milton Caraglio|Caraglio]] {{gol|18}} {{penalti|84}}
+| golesvisita =
+* [[Fabián Cubero (futbolista)|Cubero]] {{autogol|60}}
+}}
+{{Partidos
+| local = [[Club Atlético Boca Juniors|Boca Juniors]]
+| resultado = 1:0
+| visita = [[Racing Club]]
+| fecha = {{fecha|14|2|2015}}, 19:00
+| goleslocal =
+| golesvisita =
+}}
+"""
+
+
+def test_wikipedia_boxes_give_each_goal_with_its_scorer_and_side() -> None:
+    first, second = wm.parse_boxes(BOX, 2015)
+    assert (first.match_date, first.home, first.away) == (date(2015, 2, 13), "Vélez Sarsfield", "Aldosivi")
+    assert [(s, g.player, g.minute, g.kind) for s, g in first.goals] == [
+        ("home", "Milton Caraglio", 18, "gol"),
+        ("home", "Milton Caraglio", 84, "penal"),
+        ("away", "Fabián Cubero", 60, "autogol"),
+    ]
+    assert second.match_date == date(2015, 2, 14)
+    assert wm.complete(first) and not wm.complete(second)  # al 1-0 le falta el goleador
+
+
+def test_scorers_cross_the_published_results_and_need_coverage() -> None:
+    boxes = wm.parse_boxes(BOX, 2015)
+    results = [
+        {"ext_id": "a", "match_date": "2015-02-13", "home_team": "Vélez", "away_team": "Aldosivi",
+         "home_goals": 2, "away_goals": 1},
+    ]  # fmt: skip
+    lines = {(r["team_name"], r["player_name"]): r for r in bf.scorer_lines(boxes, results, 2015)}
+    assert lines[("Vélez", "Milton Caraglio")]["goals"] == 2
+    assert lines[("Vélez", "Milton Caraglio")]["penalty_goals"] == 1
+    # El gol en contra figura en la lista de Aldosivi, pero lo hizo un jugador de Vélez.
+    assert lines[("Vélez", "Fabián Cubero")]["own_goals"] == 1
+    assert lines[("Vélez", "Fabián Cubero")]["goals"] == 0
+    # Un segundo partido sin caja completa deja la cobertura en la mitad: la temporada no va.
+    other = {**results[0], "ext_id": "b", "match_date": "2015-02-14", "home_team": "Boca",
+             "away_team": "Racing", "home_goals": 1, "away_goals": 0}  # fmt: skip
+    assert bf.scorer_lines(boxes, [*results, other], 2015) == []
+
+
+class FakeWiki:
+    def get(self, url: str, **kwargs: Any) -> Any:
+        return type("R", (), {"text": lambda self: BOX})()
+
+
+def test_run_publishes_the_scorers_of_a_covered_season(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bf, "pending", lambda published: [])
+    monkeypatch.setattr(bf, "wiki_titles", lambda client, uid, year: ["Torneo"])
+    uid = "arg-liga-profesional-argentina"
+    result = {"ext_id": "a", "match_date": "2015-02-13", "home_team": "Vélez", "away_team": "Aldosivi",
+              "home_goals": 2, "away_goals": 1}  # fmt: skip
+    today = {"archivos": [_file(uid, 2015, "league_result"), _file(uid, 2009, "league_result")]}
+    clients = {"wikipedia": FakeWiki(), "futbol_argentino_data": None}
+    written = bf.run(today, lambda ruta: [result], tmp_path, time.monotonic() + 60, clients)  # type: ignore[arg-type]
+    assert written == [(uid, 2015)]  # 2009: antes de los anexos con goleadores, ni se pregunta
+    part = f"pais=ARG/liga={uid}/temporada=2015/league_scorer.parquet"
+    lines = pq.read_table(tmp_path / "publico" / part).to_pylist()
+    assert sorted((r["player_name"], r["goals"]) for r in lines) == [
+        ("Fabián Cubero", 0),
+        ("Milton Caraglio", 2),
+    ]

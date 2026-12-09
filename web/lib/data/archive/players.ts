@@ -40,6 +40,16 @@ const lineSchema = z.object({
   competition_uid: text.optional(),
 });
 
+// Goleadores por partido de temporadas viejas (Wikipedia): sin posición, titularidad ni minutos.
+const scorerSchema = z.object({
+  match_date: z.string(),
+  team_name: z.string(),
+  player_key: z.string(),
+  player_name: z.string(),
+  goals: num,
+  competition_uid: text.optional(),
+});
+
 // Plantel publicado por club (Promiedos): dorsal, línea, edad, altura y nacionalidad.
 const squadSchema = z.object({
   team_name: z.string(),
@@ -134,8 +144,28 @@ export const loadLeagueProfiles = cache(
 export const loadLeagueSheets = cache(async (uid: string): Promise<(SheetRow & { team: string })[]> => {
   const ctx = await contextOf(uid);
   if (!ctx) return [];
-  const rows = await readScoped(uid, 'league_player_line', lineSchema, { cups: true, league: ctx.league });
-  return rows.map(({ row, league }) => ({
+  const scope = { cups: true, league: ctx.league };
+  const [rows, scorers] = await Promise.all([
+    readScoped(uid, 'league_player_line', lineSchema, scope),
+    optional(readScoped(uid, 'league_scorer', scorerSchema, scope), 'league_scorer'),
+  ]);
+  const goals = scorers.map(({ row, league }) => ({
+    team: row.team_name,
+    date: row.match_date,
+    competitionCode: league ?? row.competition_uid ?? 'liga',
+    playerKey: row.player_key,
+    name: row.player_name,
+    position: null,
+    age: null,
+    started: null,
+    minutes: 0,
+    scorerOnly: true,
+    goals: row.goals ?? 0,
+    assists: null,
+    yellow: 0,
+    red: 0,
+  }));
+  const lines = rows.map(({ row, league }) => ({
     team: row.team_name,
     date: row.match_date,
     competitionCode: league ?? row.competition_uid ?? 'liga',
@@ -155,6 +185,7 @@ export const loadLeagueSheets = cache(async (uid: string): Promise<(SheetRow & {
     shirt: row.shirt ?? null,
     captain: row.captain ?? null,
   }));
+  return [...lines, ...goals];
 });
 
 /**

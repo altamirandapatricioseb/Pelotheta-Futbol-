@@ -607,3 +607,25 @@ describe('leagueLabel', () => {
     expect(leagueLabel(null)).toBe('su liga');
   });
 });
+
+describe('goleadores de Wikipedia (temporada vieja, sin minutos)', () => {
+  const gol = (date: string) =>
+    sheet({
+      date,
+      name: 'Milton Caraglio',
+      position: null,
+      age: null,
+      started: null,
+      minutes: 0,
+      goals: 1,
+      scorerOnly: true,
+    });
+  const lines = clubLines({ raw: [], sheets: [gol('2015-02-13'), gol('2015-03-01')], profiles: [] }, new Map());
+
+  it('cuentan los partidos con gol y los goles, sin inventar minutos', () => {
+    const [row] = aggregatePlayers(lines, CATALOG, {});
+    expect(row?.matches).toBe(2);
+    expect(row?.minutes).toBe(0);
+    expect(row?.stats.goles).toBe(2);
+  });
+});

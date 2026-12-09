@@ -27,6 +27,12 @@ partido desde 2018 en las ligas y copas de `bz.LEAGUES`. Igual que la exportaci�
 dataset privado y los perfiles (cálculo propio) al público. Gasta hasta `BZZOIRO_BUDGET` consultas por
 corrida y arma cada liga y temporada entera o nada: la caché no pasa de una corrida a la otra.
 
+Goleadores (antes de 2018, o en ligas sin Bzzoiro): las cajas `{{Partido}}` de Wikipedia en español y de
+sus anexos «Resultados» traen cada gol con el jugador y el minuto. Se cruzan con los resultados ya
+publicados (fecha y clubes) y van a `league_scorer` como una fila por goleador y partido, sin
+minutos jugados. Solo si cubren al menos `MIN_SCORER_COVERAGE` de los partidos: con goles a medias, los
+goleadores de la temporada saldrían mal.
+
 Uso:
     uv run python -m pipeline.backfill --out <carpeta> [--push] [--minutos 200]
 """
@@ -35,14 +41,18 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import csv
+import io
 import os
 import re
 import sys
 import time
 import unicodedata
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote
 
 from pipeline import export_parquet as ex
 from pipeline import league_players as lp
@@ -52,8 +62,10 @@ from pipeline.season import SEASON_YEAR
 from sources import bzzoiro as bz
 from sources import futbol_argentino as fa
 from sources import openfootball as of
+from sources import promiedos as pd
 from sources import sportspress as sp
 from sources import wikipedia_league as wl
+from sources import wikipedia_matches as wm
 from sources.http_client import PoliteClient
 from sources.wikipedia_league import WikiGame
 
@@ -80,6 +92,19 @@ PLAYERS_FROM = 2018  # Bzzoiro: estadísticas por jugador desde 2018 (revisado e
 BZZOIRO_BUDGET = 3500  # de 7500 consultas por día; la exportación diaria usa hasta 3000
 PLAYER_VIEWS = ["league_player_match", "league_player_profile"]
 PLAYER_LEAGUES = [uid for uid in bz.LEAGUES if uid != "csa-eliminatorias"]  # no va por temporada
+MIN_SCORER_COVERAGE = 0.9
+# Dónde Wikipedia trae las cajas de partido con goleadores (medido el 8-dic-2026): Primera argentina desde
+# 2010 (antes no hay anexos de resultados) y las copas desde 2014. Fuera de esto no se pregunta cada día.
+SCORER_SEASONS = {
+    "arg-liga-profesional-argentina": range(2010, PLAYERS_FROM),
+    "csa-copa-libertadores": range(2014, PLAYERS_FROM),
+    "csa-copa-sudamericana": range(2014, PLAYERS_FROM),
+}
+MAX_WIKI_PAGES = 12  # artículo, redirecciones y anexos de una liga y temporada
+CUP_TITLES = {
+    "csa-copa-libertadores": "Copa Libertadores {year}",
+    "csa-copa-sudamericana": "Copa Sudamericana {year}",
+}
 Games = list[tuple[str | None, WikiGame]]
 
 
@@ -332,6 +357,117 @@ def season_players(client: bz.BzzoiroClient, uid: str, year: int, budget: int) -
     }, used
 
 
+def scorer_pending(published: dict[tuple[str, int], set[str]]) -> list[tuple[str, int]]:
+    """(liga, temporada) con resultados y sin goleadores, donde Wikipedia los trae y Bzzoiro no."""
+    return sorted(
+        (
+            (uid, year)
+            for (uid, year), have in published.items()
+            if year in SCORER_SEASONS.get(uid, ()) and "league_result" in have and "league_scorer" not in have
+        ),
+        key=lambda job: (-job[1], job[0]),
+    )
+
+
+def wiki_titles(client: PoliteClient, uid: str, year: int) -> list[str]:
+    """Artículos de Wikipedia de una liga y temporada: los de `futbol-argentino-data` (cada fila trae el
+    suyo), los de las copas y los que ya leen los resultados."""
+    if uid in fa.LEAGUES.values():
+        rows = csv.DictReader(io.StringIO(client.get(fa.url_of(year)).text()))
+        urls = {r["source"] for r in rows if fa.league_of(r["tournament"]) == uid and "/wiki/" in r["source"]}
+        return sorted(unquote(u.split("/wiki/", 1)[1]).replace("_", " ") for u in urls)
+    if uid in CUP_TITLES:
+        return [CUP_TITLES[uid].format(year=year)]
+    return [t.format(year=year) for _, t in [*lw.LEAGUES.get(uid, []), *HISTORY_TITLES.get(uid, [])]]
+
+
+def _about(title: str, year: int) -> bool:
+    short = str(year)[2:]
+    return str(year) in title or f"-{short}" in title or f"/{short}" in title
+
+
+def wiki_boxes(client: PoliteClient, titles: list[str], year: int) -> list[wm.Box]:
+    """Cajas de partido de los artículos, sus redirecciones y sus anexos de esa temporada, sin repetir."""
+    queue, seen, boxes = list(titles), set(), {}
+    while queue and len(seen) < MAX_WIKI_PAGES:
+        title = queue.pop(0)
+        if title in seen:
+            continue
+        seen.add(title)
+        try:
+            text = client.get(f"{wl.BASE_URL}/wiki/{quote(title.replace(' ', '_'))}?action=raw").text()
+        except lw.ERRORS:
+            continue
+        if target := wm.redirect_target(text):
+            queue.insert(0, target)
+            continue
+        for box in wm.parse_boxes(text, year):
+            boxes.setdefault((box.match_date, box.home, box.away), box)
+        queue += [a for a in wm.linked_annexes(text) if _about(a, year)]
+    return list(boxes.values())
+
+
+def scorer_lines(boxes: list[wm.Box], results: list[dict[str, Any]], year: int) -> list[dict[str, Any]]:
+    """Una fila por goleador y partido, con los clubes como en los resultados publicados. Vacío si las
+    cajas completas cubren menos de `MIN_SCORER_COVERAGE` de los partidos."""
+    by_date: dict[str, list[dict[str, Any]]] = {}
+    for r in results:
+        by_date.setdefault(str(r["match_date"])[:10], []).append(r)
+
+    def same(a: str, b: str) -> bool:
+        return bool(_core(a) & _core(b))
+
+    rows: dict[tuple[Any, str, str], dict[str, Any]] = {}
+    matched = set()
+    for box in boxes:
+        if not wm.complete(box):
+            continue
+        days = [(box.match_date + timedelta(days=k)).isoformat() for k in (0, -1, 1)]  # hora local o UTC
+        found = next(
+            (
+                r
+                for d in days
+                for r in by_date.get(d, [])
+                if (r["home_goals"], r["away_goals"]) == (box.home_goals, box.away_goals)
+                and (same(r["home_team"], box.home) or same(r["away_team"], box.away))
+            ),
+            None,
+        )
+        if found is None or id(found) in matched:
+            continue
+        matched.add(id(found))
+        teams = {"home": found["home_team"], "away": found["away_team"]}
+        other = {"home": "away", "away": "home"}
+        for side, goal in box.goals:
+            mine = other[side] if goal.kind == "autogol" else side
+            key = (found["ext_id"], teams[mine], goal.player)
+            row = rows.setdefault(
+                key,
+                {
+                    "source": wm.SOURCE,
+                    "ext_id": found["ext_id"],
+                    "match_date": str(found["match_date"])[:10],
+                    "season": year,
+                    "team_name": teams[mine],
+                    "opponent": teams[other[mine]],
+                    "player_key": pd.player_key(goal.player),
+                    "player_name": goal.player,
+                    "goals": 0,
+                    "penalty_goals": 0,
+                    "own_goals": 0,
+                },
+            )
+            if goal.kind == "autogol":
+                row["own_goals"] += 1
+            else:
+                row["goals"] += 1
+                row["penalty_goals"] += goal.kind == "penal"
+    played = sum(1 for r in results if r.get("home_goals") is not None)
+    if not played or len(matched) < MIN_SCORER_COVERAGE * played:
+        return []
+    return list(rows.values())
+
+
 def run(
     manifest: dict[str, Any] | None,
     read: Callable[[str], list[dict[str, Any]]],
@@ -343,7 +479,7 @@ def run(
 ) -> list[tuple[str, int]]:
     """Arma lo que falta hasta `deadline` y lo escribe en `out_dir`; devuelve lo escrito."""
     current = current_club_names(manifest, read)
-    rows: Tables = {v: [] for v in VIEWS + PLAYER_VIEWS}
+    rows: Tables = {v: [] for v in VIEWS + PLAYER_VIEWS + ["league_scorer"]}
     written = []
     for uid, year in pending(done(manifest)):
         if time.monotonic() > deadline:
@@ -359,6 +495,24 @@ def run(
                 rows[view] += found
             written.append((uid, year))
             print(f"{uid} {year}: {len(tables.get('league_result', []))} partidos.", file=sys.stderr)
+    for uid, year in scorer_pending(done(manifest)):
+        if time.monotonic() > deadline:
+            break
+        ruta = f"pais={uid[:3].upper()}/liga={uid}/temporada={year}/league_result.parquet"
+        try:
+            lines = scorer_lines(
+                wiki_boxes(clients[wl.SOURCE], wiki_titles(clients[fa.SOURCE], uid, year), year),
+                read(ruta),
+                year,
+            )
+        except Exception:  # un artículo raro no corta las otras ligas
+            ex.league_broke(uid)
+            continue
+        if lines:
+            tag = {"country_code": uid[:3].upper(), "competition_uid": uid}
+            rows["league_scorer"] += [{**r, **tag} for r in lines]
+            written.append((uid, year))
+            print(f"{uid} {year}: {len(lines)} goleadores por partido (Wikipedia).", file=sys.stderr)
     for uid, year in player_pending(done(manifest)) if bzzoiro is not None else []:
         if time.monotonic() > deadline or budget < 2 * lp.PAGE:
             print("Sin consultas o sin tiempo: los jugadores que faltan quedan para mañana.", file=sys.stderr)
@@ -379,7 +533,7 @@ def run(
             written.append((uid, year))
             print(f"{uid} {year}: {len(tables['league_player_profile'])} jugadores.", file=sys.stderr)
     if written:
-        ex.export(lambda view: rows.get(view, []), out_dir, VIEWS + PLAYER_VIEWS)
+        ex.export(lambda view: rows.get(view, []), out_dir, VIEWS + PLAYER_VIEWS + ["league_scorer"])
     return written
 
 

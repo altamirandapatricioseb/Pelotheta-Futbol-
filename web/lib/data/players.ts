@@ -123,7 +123,10 @@ export const getClubPlayerData = cache(async (team: SelectedTeam): Promise<ClubP
     squad: club.squad,
     rates,
     sources: [
-      ...(club.sheets.length ? ['planillas de Promiedos'] : []),
+      ...(club.sheets.some((s) => !s.scorerOnly) ? ['planillas de Promiedos'] : []),
+      ...(club.sheets.some((s) => s.scorerOnly)
+        ? ['goleadores por partido de Wikipedia (CC BY-SA): sin minutos, los partidos son los que tuvo gol']
+        : []),
       ...(club.raw.length ? ['estadísticas por partido de Bzzoiro o ScoutingStats'] : []),
       ...(club.profiles.length ? ['perfiles de temporada de Bzzoiro o ScoutingStats'] : []),
     ],

@@ -118,6 +118,7 @@ TABLES = [
     Table(
         "league_player_line", "liga", "abierta", "Minutos, goles y tarjetas por jugador y partido (Promiedos)"
     ),
+    Table("league_scorer", "liga", "abierta", "Goleadores por partido de temporadas pasadas (Wikipedia)"),
     Table(
         "league_situation",
         "liga",
@@ -192,6 +193,7 @@ EXPORT_ONLY_VIEWS = (
         "league_prediction",
         "league_player_projection",
         "league_player_line",
+        "league_scorer",
         "league_situation",
         "league_market_value",
         "league_result_previous",

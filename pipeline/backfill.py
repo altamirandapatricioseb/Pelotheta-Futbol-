@@ -42,7 +42,9 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
+import html
 import io
+import json
 import os
 import re
 import sys
@@ -56,6 +58,7 @@ from urllib.parse import quote, unquote
 
 from pipeline import export_parquet as ex
 from pipeline import league_players as lp
+from pipeline import league_team_match as ltm
 from pipeline import league_wikipedia as lw
 from pipeline.models import LeagueResultRecord
 from pipeline.season import SEASON_YEAR
@@ -89,8 +92,12 @@ MIN_GAMES = 60  # de un artículo leído a medias (Apertura 2022 de Bolivia: 16 
 VIEWS = ["league_result", "league_standing", "league_situation", "league_match_info", "league_leader"]
 Tables = dict[str, list[dict[str, Any]]]
 PLAYERS_FROM = 2018  # Bzzoiro: estadísticas por jugador desde 2018 (revisado el 8-dic-2026)
-BZZOIRO_BUDGET = 3500  # de 7500 consultas por día; la exportación diaria usa hasta 3000
-PLAYER_VIEWS = ["league_player_match", "league_player_profile"]
+BZZOIRO_BUDGET = 4400  # de 7500 consultas por día; la exportación diaria usa hasta 3000
+SECONDS_PER_CALL = 2  # medido: 316 consultas en 596 s; una temporada que no entra en el tiempo no empieza
+PLAYER_VIEWS = ["league_player_match", "league_player_profile", *sorted(ex.LEAGUE_MATCH_VIEWS)]
+# Cálculos propios y goles de Wikipedia de temporadas ya publicadas.
+OWN_VIEWS = ["league_scorer", "league_match_event", "league_team_match"]
+CALLS_PER_GAME = 3  # estadísticas por jugador, alineaciones y estadísticas del partido
 PLAYER_LEAGUES = [uid for uid in bz.LEAGUES if uid != "csa-eliminatorias"]  # no va por temporada
 MIN_SCORER_COVERAGE = 0.9
 # Dónde Wikipedia trae las cajas de partido con goleadores (medido el 8-dic-2026): Primera argentina desde
@@ -338,15 +345,17 @@ def season_players(client: bz.BzzoiroClient, uid: str, year: int, budget: int) -
     Bzzoiro cortó a mitad de camino)."""
     events = lp.season_events(client, bz.LEAGUES[uid], year)
     used = len(events) // lp.PAGE + 1
-    if not events or used + 2 * len(events) > budget:
+    if not events or used + CALLS_PER_GAME * len(events) > budget:
         return {}, used
     report: dict[str, int] = {}
+    match: Tables = {}
     try:
         raw = lp.collect(client, bz.LEAGUES[uid], year, report=report, events=events)
+        used += report.get("consultas_nuevas", 0)
+        used += lp.collect_extras(client, events, uid, year, match, None, stats_only=True)
     except bz.BzzoiroError as exc:
         print(f"Aviso: Bzzoiro cortó {uid} {year} ({exc}).", file=sys.stderr)
-        return {}, used + 2 * len(events)
-    used += report.get("consultas_nuevas", 0)
+        return {}, used + CALLS_PER_GAME * len(events)
     profiles = lp.profiles(raw, year)
     if not profiles:
         return {}, used
@@ -354,7 +363,19 @@ def season_players(client: bz.BzzoiroClient, uid: str, year: int, budget: int) -
     return {
         "league_player_match": [{**r, **tag} for r in raw],
         "league_player_profile": [{**p, **tag} for p in profiles],
+        **{view: [{**r, **tag} for r in match.get(view, [])] for view in ex.LEAGUE_MATCH_VIEWS},
     }, used
+
+
+# Wikipedia en inglés: un artículo por club y temporada («2015 Club Atlético Boca Juniors season») con
+# cada partido en `{{football box collapsible}}`, de liga y de copa. Se listan desde la categoría del país.
+EN_CLUB_SEASONS = {"arg": "Argentine", "bra": "Brazilian", "chi": "Chilean", "col": "Colombian",
+                   "ecu": "Ecuadorian", "per": "Peruvian", "uru": "Uruguayan", "par": "Paraguayan",
+                   "bol": "Bolivian", "ven": "Venezuelan"}  # fmt: skip
+WIKI_MINUTES = 60  # tope diario de la vuelta de Wikipedia: el resto del tiempo es de Bzzoiro
+TITLE_RE = re.compile(r'title="([^"]+)"')
+SEASON_TITLE_RE = re.compile(r"^(\d{4})(?:[–-](\d{2,4}))? .+ season$")
+_club_cats: dict[str, dict[str, list[str] | None]] = {}  # país → categoría de club → artículos (perezoso)
 
 
 def scorer_pending(published: dict[tuple[str, int], set[str]]) -> list[tuple[str, int]]:
@@ -363,10 +384,61 @@ def scorer_pending(published: dict[tuple[str, int], set[str]]) -> list[tuple[str
         (
             (uid, year)
             for (uid, year), have in published.items()
-            if year in SCORER_SEASONS.get(uid, ()) and "league_result" in have and "league_scorer" not in have
+            if (year in SCORER_SEASONS.get(uid, ()) or (year < PLAYERS_FROM and uid[:3] in EN_CLUB_SEASONS))
+            and "league_result" in have
+            and "league_scorer" not in have
         ),
         key=lambda job: (-job[1], job[0]),
     )
+
+
+def _category_titles(client: PoliteClient, category: str) -> list[str]:
+    """Títulos enlazados desde la página HTML de una categoría (la API está fuera de robots.txt)."""
+    try:
+        page = client.get(f"{wl.EN_BASE_URL}/wiki/{quote(category.replace(' ', '_'))}").text()
+    except lw.ERRORS:
+        return []
+    return [html.unescape(t) for t in TITLE_RE.findall(page)]
+
+
+def _in_season(title: str, year: int) -> bool:
+    m = SEASON_TITLE_RE.match(title)
+    return bool(m) and (int(m[1]) == year or (m[2] is not None and int(m[1]) + 1 == year))
+
+
+def club_season_titles(client: PoliteClient, uid: str, year: int, teams: set[str]) -> list[str]:
+    """Artículos en inglés de esa temporada de los clubes de la liga que tienen categoría de temporadas."""
+    country = EN_CLUB_SEASONS.get(uid[:3])
+    if country is None:
+        return []
+    if uid[:3] not in _club_cats:
+        root = f"Category:{country} football club seasons"
+        _club_cats[uid[:3]] = {
+            t: None
+            for t in _category_titles(client, root)
+            if t.startswith("Category:") and t.endswith(" seasons")
+        }
+    cats = _club_cats[uid[:3]]
+    out: list[str] = []
+    for cat in cats:
+        club = _core(cat.removeprefix("Category:").removesuffix(" seasons"))
+        if not any(_core(t) <= club or club <= _core(t) for t in teams):
+            continue
+        if cats[cat] is None:
+            cats[cat] = [t for t in _category_titles(client, cat) if SEASON_TITLE_RE.match(t)]
+        out += [t for t in cats[cat] or [] if _in_season(t, year) and t not in out]
+    return out
+
+
+def club_boxes(client: PoliteClient, titles: list[str], year: int) -> list[wm.Box]:
+    boxes = []
+    for title in titles:
+        try:
+            text = client.get(f"{wl.EN_BASE_URL}/wiki/{quote(title.replace(' ', '_'))}?action=raw").text()
+        except lw.ERRORS:
+            continue
+        boxes += wm.parse_boxes(text, year)
+    return boxes
 
 
 def wiki_titles(client: PoliteClient, uid: str, year: int) -> list[str]:
@@ -407,9 +479,13 @@ def wiki_boxes(client: PoliteClient, titles: list[str], year: int) -> list[wm.Bo
     return list(boxes.values())
 
 
-def scorer_lines(boxes: list[wm.Box], results: list[dict[str, Any]], year: int) -> list[dict[str, Any]]:
-    """Una fila por goleador y partido, con los clubes como en los resultados publicados. Vacío si las
-    cajas completas cubren menos de `MIN_SCORER_COVERAGE` de los partidos."""
+def scorer_lines(
+    boxes: list[wm.Box], results: list[dict[str, Any]], year: int
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Una fila por goleador y partido, y cada gol como incidencia con su minuto (`league_match_event`,
+    como los de Promiedos: el gol en contra va con el club del que lo hizo), con los clubes como en los
+    resultados publicados. Los goleadores de un club van solo si las cajas completas cubren al menos
+    `MIN_SCORER_COVERAGE` de sus partidos (si no, sus totales de la temporada mentirían)."""
     by_date: dict[str, list[dict[str, Any]]] = {}
     for r in results:
         by_date.setdefault(str(r["match_date"])[:10], []).append(r)
@@ -418,6 +494,7 @@ def scorer_lines(boxes: list[wm.Box], results: list[dict[str, Any]], year: int) 
         return bool(_core(a) & _core(b))
 
     rows: dict[tuple[Any, str, str], dict[str, Any]] = {}
+    events: list[dict[str, Any]] = []
     matched = set()
     for box in boxes:
         if not wm.complete(box):
@@ -457,15 +534,76 @@ def scorer_lines(boxes: list[wm.Box], results: list[dict[str, Any]], year: int) 
                     "own_goals": 0,
                 },
             )
+            events.append(
+                {
+                    "source": wm.SOURCE,
+                    "ext_id": found["ext_id"],
+                    "match_date": str(found["match_date"])[:10],
+                    "home_team": found["home_team"],
+                    "away_team": found["away_team"],
+                    "team": teams[mine],
+                    "minute": goal.minute,
+                    "added_minute": None,
+                    "period": None if goal.minute is None else 1 if goal.minute <= 45 else 2,
+                    "kind": {"autogol": "gol_en_contra", "penal": "penal"}.get(goal.kind, "gol"),
+                    "player_name": goal.player,
+                    "player_key": pd.player_key(goal.player),
+                    "other_name": None,
+                    "other_key": None,
+                }
+            )
             if goal.kind == "autogol":
                 row["own_goals"] += 1
             else:
                 row["goals"] += 1
                 row["penalty_goals"] += goal.kind == "penal"
-    played = sum(1 for r in results if r.get("home_goals") is not None)
-    if not played or len(matched) < MIN_SCORER_COVERAGE * played:
-        return []
-    return list(rows.values())
+    played: dict[str, int] = {}
+    covered: dict[str, int] = {}
+    for r in results:
+        if r.get("home_goals") is None:
+            continue
+        for team in (r["home_team"], r["away_team"]):
+            played[team] = played.get(team, 0) + 1
+            covered[team] = covered.get(team, 0) + (id(r) in matched)
+    ok = {t for t, n in played.items() if covered[t] >= MIN_SCORER_COVERAGE * n}
+    return [r for r in rows.values() if r["team_name"] in ok], events
+
+
+def team_pending(published: dict[tuple[str, int], set[str]]) -> list[tuple[str, int]]:
+    """Temporadas pasadas con resultados y sin estadísticas de equipo por partido."""
+    return sorted(
+        (uid, year)
+        for (uid, year), have in published.items()
+        if year < SEASON_YEAR and "league_result" in have and "league_team_match" not in have
+    )
+
+
+def team_matches(results: list[dict[str, Any]], events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Estadísticas propias de equipo por partido (resultado, puntos, vallas invictas y, con los minutos
+    de los goles, goles por tramo), con las mismas claves que las de Promiedos: Equipo y Gráficos de
+    cualquier temporada. Los minutos salen de las incidencias si cierran con el marcador."""
+    minutes: dict[tuple[str, str], list[int]] = {}
+    for e in events:
+        if e.get("kind") not in ("gol", "penal", "gol_en_contra") or e.get("minute") is None:
+            continue
+        mine = e["team"] == e["home_team"]
+        home = not mine if e["kind"] == "gol_en_contra" else mine
+        minutes.setdefault((e["ext_id"], "home" if home else "away"), []).append(int(e["minute"]))
+    games = []
+    for r in results:
+        if r.get("home_goals") is None or r.get("away_goals") is None:
+            continue
+        mins = {}
+        for side in ("home", "away"):
+            given = r.get(f"{side}_goal_minutes")
+            given = json.loads(given) if isinstance(given, str) else list(given or [])
+            mins[f"{side}_goal_minutes"] = given or minutes.get((r["ext_id"], side), [])
+        fields = {k: v for k, v in r.items() if k in LeagueResultRecord.model_fields}
+        try:
+            games.append(LeagueResultRecord.model_validate({**fields, **mins}))
+        except ValueError:
+            continue  # una fila rara no frena la temporada
+    return ltm.team_match_rows(games, {})
 
 
 def run(
@@ -479,7 +617,8 @@ def run(
 ) -> list[tuple[str, int]]:
     """Arma lo que falta hasta `deadline` y lo escribe en `out_dir`; devuelve lo escrito."""
     current = current_club_names(manifest, read)
-    rows: Tables = {v: [] for v in VIEWS + PLAYER_VIEWS + ["league_scorer"]}
+    rows: Tables = {v: [] for v in VIEWS + PLAYER_VIEWS + OWN_VIEWS}
+    goals: dict[tuple[str, int], list[dict[str, Any]]] = {}
     written = []
     for uid, year in pending(done(manifest)):
         if time.monotonic() > deadline:
@@ -495,30 +634,52 @@ def run(
                 rows[view] += found
             written.append((uid, year))
             print(f"{uid} {year}: {len(tables.get('league_result', []))} partidos.", file=sys.stderr)
+    wiki_deadline = min(deadline, time.monotonic() + WIKI_MINUTES * 60)
     for uid, year in scorer_pending(done(manifest)):
-        if time.monotonic() > deadline:
+        if time.monotonic() > wiki_deadline:
             break
         ruta = f"pais={uid[:3].upper()}/liga={uid}/temporada={year}/league_result.parquet"
         try:
-            lines = scorer_lines(
-                wiki_boxes(clients[wl.SOURCE], wiki_titles(clients[fa.SOURCE], uid, year), year),
-                read(ruta),
-                year,
+            results = read(ruta)
+            wiki = clients[wl.SOURCE]
+            titles = wiki_titles(clients[fa.SOURCE], uid, year) if year in SCORER_SEASONS.get(uid, ()) else []
+            teams = {r[k] for r in results for k in ("home_team", "away_team")}
+            boxes = wiki_boxes(wiki, titles, year) + club_boxes(
+                wiki, club_season_titles(wiki, uid, year, teams), year
             )
+            lines, events = scorer_lines(boxes, results, year)
         except Exception:  # un artículo raro no corta las otras ligas
             ex.league_broke(uid)
             continue
         if lines:
             tag = {"country_code": uid[:3].upper(), "competition_uid": uid}
             rows["league_scorer"] += [{**r, **tag} for r in lines]
+            rows["league_match_event"] += [{**r, **tag} for r in events]
+            goals[(uid, year)] = events
             written.append((uid, year))
             print(f"{uid} {year}: {len(lines)} goleadores por partido (Wikipedia).", file=sys.stderr)
+    published = done(manifest)
+    for uid, year in team_pending(published):
+        base = f"pais={uid[:3].upper()}/liga={uid}/temporada={year}"
+        try:
+            known = goals.get((uid, year))
+            if known is None and "league_match_event" in published[(uid, year)]:
+                known = read(f"{base}/league_match_event.parquet")
+            found = team_matches(read(f"{base}/league_result.parquet"), known or [])
+        except Exception:
+            ex.league_broke(uid)
+            continue
+        if found:
+            tag = {"country_code": uid[:3].upper(), "competition_uid": uid}
+            rows["league_team_match"] += [{**r, **tag} for r in found]
+            written.append((uid, year))
     for uid, year in player_pending(done(manifest)) if bzzoiro is not None else []:
-        if time.monotonic() > deadline or budget < 2 * lp.PAGE:
+        if time.monotonic() > deadline or budget < CALLS_PER_GAME * lp.PAGE:
             print("Sin consultas o sin tiempo: los jugadores que faltan quedan para mañana.", file=sys.stderr)
             break
         try:
-            tables, used = season_players(bzzoiro, uid, year, budget)
+            in_time = int((deadline - time.monotonic()) / SECONDS_PER_CALL)
+            tables, used = season_players(bzzoiro, uid, year, min(budget, in_time))
         except bz.BzzoiroError as exc:  # la lista de partidos no llegó
             print(f"Aviso: Bzzoiro no tiene {uid} {year} ({exc}).", file=sys.stderr)
             budget -= 1
@@ -533,8 +694,8 @@ def run(
             written.append((uid, year))
             print(f"{uid} {year}: {len(tables['league_player_profile'])} jugadores.", file=sys.stderr)
     if written:
-        ex.export(lambda view: rows.get(view, []), out_dir, VIEWS + PLAYER_VIEWS + ["league_scorer"])
-    return written
+        ex.export(lambda view: rows.get(view, []), out_dir, VIEWS + PLAYER_VIEWS + OWN_VIEWS)
+    return sorted(set(written), key=written.index)
 
 
 def main(argv: list[str] | None = None) -> int:

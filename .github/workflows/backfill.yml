@@ -2,7 +2,7 @@
 # Corre sola todos los días y también a mano. Es reanudable: lo ya publicado en Hugging Face no se vuelve
 # a bajar, así que cada corrida sigue donde cortó la anterior; con todo publicado termina en minutos.
 # Comparte grupo con «Exportar Parquet»: nunca suben a la vez (las dos reescriben el manifest).
-# Resultados y tablas: fuentes abiertas. Jugadores 2018 en adelante: Bzzoiro, hasta 3500 consultas por día
+# Resultados y tablas: fuentes abiertas. Jugadores 2018 en adelante: Bzzoiro, hasta 4400 consultas por día
 # (la exportación usa hasta 3000 de las 7500 del plan gratis); el crudo va al dataset privado.
 name: Historial
 

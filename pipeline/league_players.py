@@ -203,6 +203,7 @@ def collect_extras(
     out: dict[str, list[dict[str, Any]]],
     max_new: int | None,
     report: dict[str, int] | None = None,
+    stats_only: bool = False,  # temporadas pasadas: ni resultados ni planteles de hoy, ya están o no van
 ) -> int:
     """Tablas privadas de cada partido, en `out`: estadísticas de equipo, remates y momentum (`/stats/`, una
     consulta por partido, en todas las ligas) y, donde no hay Promiedos, resultados, contexto, incidencias
@@ -211,7 +212,7 @@ def collect_extras(
     from datetime import date
 
     new = pending = 0
-    no_open = league_uid in bz.NO_OPEN_EVENTS
+    no_open = league_uid in bz.NO_OPEN_EVENTS and not stats_only
 
     def fetch(path: str, key: str) -> dict[str, Any] | None:
         nonlocal new, pending

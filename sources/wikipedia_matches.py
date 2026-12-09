@@ -1,4 +1,5 @@
-"""Partidos con goleadores de Wikipedia en español (plantilla `{{Partido}}`), para temporadas pasadas.
+"""Partidos con goleadores de Wikipedia (`{{Partido}}` en español, `{{football box}}` en inglés), para
+temporadas pasadas.
 
 Por qué: antes de 2018 no hay fuente abierta con estadísticas por jugador. Los artículos de liga de
 Wikipedia, y sobre todo sus anexos «… - Resultados», traen cada partido en una caja `{{Partido}}` con los
@@ -19,12 +20,21 @@ from sources.wikipedia_league import MONTHS
 SOURCE = "wikipedia"
 
 BOX_RE = re.compile(r"\{\{\s*[Pp]artidos?\s*\n?\|")  # {{Partido}}; en 2013-2014, {{Partidos}}
+# Inglés (artículos de temporada de cada club): {{football box collapsible}}, {{footballbox}}…
+EN_BOX_RE = re.compile(r"\{\{\s*[Ff]oot(?:ball)?\s?box(?:\s+collapsible)?\s*\n?\|")
+EN_KEYS = {"team1": "local", "team2": "visita", "score": "resultado", "date": "fecha"}
+EN_KEYS |= {"goals1": "goleslocal", "goals2": "golesvisita"}
+EN_MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july",
+             "august", "september", "october", "november", "december"], 1)}  # fmt: skip
+EN_DATE_RE = re.compile(r"(?:(\d{1,2})\s+([A-Za-z]+)|([A-Za-z]+)\s+(\d{1,2}),?)\s+(\d{4})")
+START_RE = re.compile(r"\{\{\s*(?:start date|dts)[^|]*\|\s*(\d{4})\s*\|\s*(\d{1,2})\s*\|\s*(\d{1,2})", re.I)
+BR_RE = re.compile(r"<br\s*/?>|\n", re.I)
 FIELD_RE = re.compile(r"^\|\s*([a-záéíóúñ0-9_]+)\s*=\s*(.*)$")
 SCORE_RE = re.compile(r"(\d+)\s*[:–-]\s*(\d+)")
 DATE_RE = re.compile(r"(\d{1,2})\s+de\s+([a-záéíóú]+)(?:\s+de\s+(\d{4}))?", re.I)
 FECHA_RE = re.compile(r"\{\{\s*fecha\s*\|\s*(\d{1,2})\s*\|\s*(\d{1,2})\s*\|\s*(\d{4})", re.I)
 LINK_RE = re.compile(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]")
-GOAL_RE = re.compile(r"\{\{\s*(gol|penalti|penal|autogol)\s*\|([^}]*)\}\}", re.I)
+GOAL_RE = re.compile(r"\{\{\s*(gol|penalti|penal|autogol|goal)\s*\|([^}]*)\}\}", re.I)
 REDIRECT_RE = re.compile(r"^#REDIREC(?:CIÓN|T)\s*\[\[([^\]|#]+)", re.I)
 # Plantillas que enlazan a un artículo principal o a un anexo: {{AP|Anexo:…}}, {{VT|…|…}}.
 SEE_ALSO_RE = re.compile(r"\{\{\s*(?:AP|VT|AP2|Ver también|Artículo principal)\s*\|([^}]*)\}\}", re.I)
@@ -95,16 +105,32 @@ def _minute(text: str) -> int | None:
     return int(m[1]) if m else None
 
 
+def _en_goals(who: str, args: str) -> list[Goal]:
+    """{{goal|8||48|p}}: minuto y nota alternados (p, pen. = penal; o.g. = en contra)."""
+    parts = args.split("|")
+    out = []
+    for minute, note in zip(parts[::2], [*parts[1::2], ""], strict=False):
+        if not minute.strip():
+            continue
+        note = note.strip().lower().rstrip(".")
+        kind = "penal" if note in ("p", "pen") else "autogol" if note in ("o.g", "og") else "gol"
+        out.append(Goal(who, _minute(minute), kind))
+    return out
+
+
 def _goals(text: str) -> list[Goal]:
     out = []
-    for line in text.splitlines():
+    for line in BR_RE.split(text):
         found = GOAL_RE.findall(line)
         who = _player(line) if found else None
         if who is None:
             continue
         for kind, args in found:
             kind = kind.lower()
-            out.append(Goal(who, _minute(args), "penal" if kind.startswith("penal") else kind))
+            if kind == "goal":
+                out += _en_goals(who, args)
+            else:
+                out.append(Goal(who, _minute(args), "penal" if kind.startswith("penal") else kind))
     return out
 
 
@@ -112,6 +138,12 @@ def _date(text: str, season_year: int) -> date | None:
     if t := FECHA_RE.search(text):  # {{fecha|26|8|2016}}
         with contextlib.suppress(ValueError):
             return date(int(t[3]), int(t[2]), int(t[1]))
+    if t := START_RE.search(text):  # {{Start date|2015|1|14}}
+        with contextlib.suppress(ValueError):
+            return date(int(t[1]), int(t[2]), int(t[3]))
+    if (t := EN_DATE_RE.search(text)) and (month := EN_MONTHS.get((t[2] or t[3]).lower())):
+        with contextlib.suppress(ValueError):  # «2 August 2000» o «January 14, 2015»
+            return date(int(t[5]), month, int(t[1] or t[4]))
     m = DATE_RE.search(re.sub(r"\[\[|\]\]", "", text))
     month = MONTHS.get(m[2].lower()) if m else None
     if m is None or month is None:
@@ -123,10 +155,13 @@ def _date(text: str, season_year: int) -> date | None:
 
 
 def parse_boxes(wikitext: str, season_year: int) -> list[Box]:
-    """Cajas `{{Partido}}` jugadas (con resultado y fecha), con los goles de cada lado."""
+    """Cajas `{{Partido}}` (o, en inglés, `{{football box}}`) jugadas, con resultado, fecha y los goles
+    de cada lado."""
     boxes = []
-    for m in BOX_RE.finditer(wikitext):
-        f = _fields(wikitext[m.start() + 2 : _template_end(wikitext, m.start()) - 2])
+    starts = sorted([*BOX_RE.finditer(wikitext), *EN_BOX_RE.finditer(wikitext)], key=lambda m: m.start())
+    for m in starts:
+        raw = _fields(wikitext[m.start() + 2 : _template_end(wikitext, m.start()) - 2])
+        f = {EN_KEYS.get(k, k): v for k, v in raw.items()}
         score = SCORE_RE.search(re.sub(r"\[\[[^\]]*\|([^\]]*)\]\]", r"\1", f.get("resultado", "")))
         when = _date(f.get("fecha", ""), season_year)
         if score is None or when is None or not f.get("local") or not f.get("visita"):

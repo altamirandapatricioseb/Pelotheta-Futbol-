@@ -316,21 +316,56 @@ def test_scorers_cross_the_published_results_and_need_coverage() -> None:
         {"ext_id": "a", "match_date": "2015-02-13", "home_team": "Vélez", "away_team": "Aldosivi",
          "home_goals": 2, "away_goals": 1},
     ]  # fmt: skip
-    lines = {(r["team_name"], r["player_name"]): r for r in bf.scorer_lines(boxes, results, 2015)}
+    found, events = bf.scorer_lines(boxes, results, 2015)
+    lines = {(r["team_name"], r["player_name"]): r for r in found}
     assert lines[("Vélez", "Milton Caraglio")]["goals"] == 2
     assert lines[("Vélez", "Milton Caraglio")]["penalty_goals"] == 1
     # El gol en contra figura en la lista de Aldosivi, pero lo hizo un jugador de Vélez.
     assert lines[("Vélez", "Fabián Cubero")]["own_goals"] == 1
     assert lines[("Vélez", "Fabián Cubero")]["goals"] == 0
-    # Un segundo partido sin caja completa deja la cobertura en la mitad: la temporada no va.
-    other = {**results[0], "ext_id": "b", "match_date": "2015-02-14", "home_team": "Boca",
-             "away_team": "Racing", "home_goals": 1, "away_goals": 0}  # fmt: skip
-    assert bf.scorer_lines(boxes, [*results, other], 2015) == []
+    # Un segundo partido de Vélez sin caja deja su cobertura en la mitad: sus goleadores no van (los
+    # totales de la temporada mentirían), pero las incidencias del partido con caja sí.
+    other = {**results[0], "ext_id": "b", "match_date": "2015-02-20", "away_team": "Racing"}
+    partial, partial_events = bf.scorer_lines(boxes, [*results, other], 2015)
+    assert partial == [] and len(partial_events) == 3
+    assert [(e["team"], e["minute"], e["kind"]) for e in events] == [
+        ("Vélez", 18, "gol"),
+        ("Vélez", 84, "penal"),
+        ("Vélez", 60, "gol_en_contra"),
+    ]
+    # Con los minutos de las incidencias, el equipo suma goles por tramo; el gol en contra es de Aldosivi.
+    result = {**results[0], "source": "wikipedia", "season": 2015, "home_goal_minutes": "[]"}
+    rows = {r["team_name"]: r["stats"] for r in bf.team_matches([result], events)}
+    assert rows["Vélez"]["points"] == 3 and rows["Aldosivi"]["goals_for"] == 1
+    assert rows["Vélez"]["goals_for_16_30"] == 1 and rows["Vélez"]["goals_for_76_90"] == 1
+    assert rows["Aldosivi"]["goals_for_46_60"] == 1
+    # Sin minutos, solo lo que sale del resultado.
+    assert "goals_for_00_15" not in bf.team_matches([result], [])[0]["stats"]
 
 
 class FakeWiki:
     def get(self, url: str, **kwargs: Any) -> Any:
         return type("R", (), {"text": lambda self: BOX})()
+
+
+def test_club_season_articles_of_the_teams_in_the_league() -> None:
+    pages = {
+        "Argentine_football_club_seasons": '<a title="Category:Club Atlético Boca Juniors seasons">'
+        '<a title="Category:Club Atlético Vélez Sarsfield seasons">',
+        "Club_Atl%C3%A9tico_Boca_Juniors_seasons": '<a title="2015 Club Atlético Boca Juniors season">'
+        '<a title="2014–15 Club Atlético Boca Juniors season">'
+        '<a title="2016 Club Atlético Boca Juniors season">',
+    }
+
+    class Wiki:
+        def get(self, url: str, **kwargs: Any) -> Any:
+            page = next(v for k, v in pages.items() if url.endswith(k))
+            return type("R", (), {"text": lambda self: page})()
+
+    bf._club_cats.clear()
+    titles = bf.club_season_titles(Wiki(), "arg-liga-profesional-argentina", 2015, {"Boca Juniors"})  # type: ignore[arg-type]
+    assert titles == ["2015 Club Atlético Boca Juniors season", "2014–15 Club Atlético Boca Juniors season"]
+    bf._club_cats.clear()
 
 
 def test_run_publishes_the_scorers_of_a_covered_season(
@@ -340,11 +375,20 @@ def test_run_publishes_the_scorers_of_a_covered_season(
     monkeypatch.setattr(bf, "wiki_titles", lambda client, uid, year: ["Torneo"])
     uid = "arg-liga-profesional-argentina"
     result = {"ext_id": "a", "match_date": "2015-02-13", "home_team": "Vélez", "away_team": "Aldosivi",
-              "home_goals": 2, "away_goals": 1}  # fmt: skip
+              "home_goals": 2, "away_goals": 1, "source": "wikipedia", "season": 2015}  # fmt: skip
     today = {"archivos": [_file(uid, 2015, "league_result"), _file(uid, 2009, "league_result")]}
     clients = {"wikipedia": FakeWiki(), "futbol_argentino_data": None}
-    written = bf.run(today, lambda ruta: [result], tmp_path, time.monotonic() + 60, clients)  # type: ignore[arg-type]
-    assert written == [(uid, 2015)]  # 2009: antes de los anexos con goleadores, ni se pregunta
+
+    def read(ruta: str) -> list[dict[str, Any]]:
+        return [{**result, "season": int(ruta.split("temporada=")[1][:4])}]
+
+    written = bf.run(today, read, tmp_path, time.monotonic() + 60, clients)  # type: ignore[arg-type]
+    # 2009: antes de los anexos con goleadores no se pregunta a Wikipedia; sí suma lo propio del equipo.
+    assert written == [(uid, 2015), (uid, 2009)]
+    team = pq.read_table(
+        tmp_path / "publico" / f"pais=ARG/liga={uid}/temporada=2015/league_team_match.parquet"
+    )
+    assert team.num_rows == 2
     part = f"pais=ARG/liga={uid}/temporada=2015/league_scorer.parquet"
     lines = pq.read_table(tmp_path / "publico" / part).to_pylist()
     assert sorted((r["player_name"], r["goals"]) for r in lines) == [

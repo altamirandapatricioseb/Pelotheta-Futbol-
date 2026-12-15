@@ -1,13 +1,14 @@
 """API-Football (api-sports.io v3): estadísticas por jugador y partido de 2022 a 2024.
 
-El plan gratis (cuenta del dueño, clave `API_FOOTBALL_KEY`, sin tarjeta) da 100 consultas por día y solo
-las temporadas 2022–2024 (probado en la etapa 1). Se usa para las ligas que Bzzoiro no tiene. Sus términos
-no dan licencia para publicar: el crudo va solo al dataset privado y al público van los perfiles propios.
+El plan gratis (cuenta del dueño, clave `API_FOOTBALL_KEY`, sin tarjeta) da 100 consultas por día, 10 por
+minuto, y solo las temporadas 2022–2024 (probado en la etapa 1). Se usa para las ligas que Bzzoiro no tiene.
+Sus términos no dan licencia para publicar: el crudo va solo al dataset privado y al público van los perfiles
+propios.
 
 Una consulta lista los partidos de la liga y temporada (`/fixtures`) y otra trae los jugadores de cada
 partido (`/fixtures/players`). Las respuestas quedan en la caché de `PoliteClient`
 (`data/raw/cache/api_football/`), que el workflow guarda entre corridas: así una temporada de ~250 partidos
-se completa en varios días sin pedir nada dos veces.
+se completa en varios días sin pedir nada dos veces. Los errores no se guardan: se vuelven a pedir.
 """
 
 from __future__ import annotations
@@ -15,38 +16,75 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from sources.http_client import PoliteClient
+from sources.http_client import DeadlineError, FetchResult, PoliteClient, RateLimitedFetchError
 
 SOURCE = "api_football"
 BASE_URL = "https://v3.football.api-sports.io"
 SEASONS = range(2022, 2025)
 DAILY_BUDGET = 95  # de 100 por día: margen para un reintento
-# Ligas sin Bzzoiro. Ids de API-Football (shortcut: sin verificar con la clave; la primera corrida
-# imprime el nombre que devuelve la API para cada id; si no coincide, se corrige acá).
+# 10 consultas por minuto en el plan gratis (docs de API-Football, dic-2026): 6,5 s entre consultas dan ~9.
+MIN_DELAY = 6.5
+# Ligas sin Bzzoiro. Ids de API-Football. Paraguay (250 Apertura, 252 Clausura) confirmados en un ejemplo
+# oficial de la API; Uruguay, Bolivia y Venezuela sin verificar: `fixtures` rechaza cualquier liga cuyo país
+# o nombre no coincidan, así que un id equivocado corta en rojo en vez de publicar otra liga.
 LEAGUES: dict[str, list[int]] = {
     "uru-primera": [268],
     "par-primera": [250, 252],  # Apertura y Clausura
     "bol-primera": [344],
     "ven-primera": [299],
 }
+COUNTRY = {
+    "uru-primera": "Uruguay",
+    "par-primera": "Paraguay",
+    "bol-primera": "Bolivia",
+    "ven-primera": "Venezuela",
+}
 FINISHED = {"FT", "AET", "PEN"}
+# Claves de `errors` que la API usa para el tope por minuto y por día (con HTTP 200).
+QUOTA_KEYS = {"rateLimit", "requests"}
 
 
 class ApiFootballError(RuntimeError):
-    pass
+    """Error real (clave, plan, id de liga, formato): va al log en rojo."""
+
+
+class ApiFootballQuotaError(RuntimeError):
+    """Tope de consultas (día o minuto) o tope de tiempo de la corrida: se corta sin error."""
+
+
+def _errores(body: bytes) -> Any:
+    """Lo que la API manda en `errors` (con HTTP 200 también); None si la respuesta está limpia."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return "respuesta que no es JSON"
+    if not isinstance(data, dict):
+        return "formato inesperado"
+    return data.get("errors") or None
+
+
+def _limpia(result: FetchResult) -> bool:
+    return result.status == 200 and _errores(result.body) is None
 
 
 def _get(client: PoliteClient, key: str, path: str, **params: Any) -> dict[str, Any]:
-    result = client.get(
-        BASE_URL + path,
-        params={k: str(v) for k, v in params.items()},
-        headers={"x-apisports-key": key},
-        check_robots=False,  # API con clave: la decisión de la etapa 1 (sonda) fue no pedir robots.txt
-    )
-    data: dict[str, Any] = json.loads(result.text())
-    if data.get("errors"):  # los errores llegan con HTTP 200 (plan, cuota, clave)
-        raise ApiFootballError(str(data["errors"]))
-    return data
+    try:
+        result = client.get(
+            BASE_URL + path,
+            params={k: str(v) for k, v in params.items()},
+            headers={"x-apisports-key": key},
+            check_robots=False,  # API con clave: la decisión de la etapa 1 (sonda) fue no pedir robots.txt
+            cache_if=_limpia,  # un error no queda en caché: mañana se vuelve a pedir
+        )
+    except (RateLimitedFetchError, DeadlineError) as exc:
+        raise ApiFootballQuotaError(str(exc)) from exc
+    errors = _errores(result.body)
+    if result.status == 200 and errors is None:
+        data: dict[str, Any] = json.loads(result.body)
+        return data
+    if isinstance(errors, dict) and QUOTA_KEYS & errors.keys():
+        raise ApiFootballQuotaError(f"cuota de la API en {path}: {errors}")
+    raise ApiFootballError(f"{path} respondió HTTP {result.status}: {errors or 'sin detalle'}")
 
 
 def is_cached(client: PoliteClient, path: str, **params: Any) -> bool:
@@ -55,17 +93,25 @@ def is_cached(client: PoliteClient, path: str, **params: Any) -> bool:
     return client.is_cached(str(URL(BASE_URL + path, params={k: str(v) for k, v in params.items()})))
 
 
-def fixtures(client: PoliteClient, key: str, league_id: int, season: int) -> list[dict[str, Any]]:
-    """Partidos terminados: id, fecha y clubes."""
+def fixtures(
+    client: PoliteClient, key: str, league_id: int, season: int, country: str
+) -> list[dict[str, Any]]:
+    """Partidos terminados: id, fecha y clubes. Falla si la liga no es la Primera División del país."""
     data = _get(client, key, "/fixtures", league=league_id, season=season)
     out = []
     for f in data.get("response", []):
+        league = f["league"]
+        if league.get("country") != country or "Primera" not in league.get("name", ""):
+            raise ApiFootballError(
+                f"el id {league_id} es «{league.get('name')}» de {league.get('country')}, "
+                f"se esperaba la Primera División de {country}"
+            )
         if f["fixture"]["status"]["short"] in FINISHED:
             out.append(
                 {
                     "fixture_id": f["fixture"]["id"],
                     "match_date": f["fixture"]["date"][:10],
-                    "league_name": f["league"]["name"],
+                    "league_name": league["name"],
                 }
             )
     return out
@@ -134,7 +180,8 @@ def season_rows(
     client: PoliteClient, key: str, uid: str, season: int, budget: int
 ) -> tuple[list[dict[str, Any]] | None, int]:
     """Filas de toda la liga y temporada, o None si faltan partidos (los que entran en `budget` se piden y
-    quedan en caché para mañana); y las consultas nuevas gastadas."""
+    quedan en caché para mañana); y las consultas nuevas gastadas. Si se acaba la cuota o el tiempo a mitad
+    de camino lanza `ApiFootballQuotaError`; lo bajado ya quedó en caché."""
     used = 0
     games: list[dict[str, Any]] = []
     for league_id in LEAGUES[uid]:
@@ -142,7 +189,7 @@ def season_rows(
             if used >= budget:
                 return None, used
             used += 1
-        found = fixtures(client, key, league_id, season)
+        found = fixtures(client, key, league_id, season, COUNTRY[uid])
         if found:
             print(f"API-Football {league_id} {season}: «{found[0]['league_name']}», {len(found)} partidos.")
         games += found

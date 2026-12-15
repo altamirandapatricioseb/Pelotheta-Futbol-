@@ -23,6 +23,7 @@ import hashlib
 import json
 import time
 import urllib.robotparser
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -60,6 +61,14 @@ class FetchError(Exception):
 
 class RetryableFetchError(Exception):
     """Error transitorio (timeout, 5xx o 429): se reintenta con espera exponencial."""
+
+
+class RateLimitedFetchError(RetryableFetchError):
+    """HTTP 429 que no se fue con los reintentos: el sitio pide bajar el ritmo."""
+
+
+class DeadlineError(FetchError):
+    """Se pasó el tope de tiempo de la corrida y la URL no está en caché."""
 
 
 @dataclass(frozen=True)
@@ -150,10 +159,12 @@ class PoliteClient:
         headers: dict[str, str] | None = None,
         use_cache: bool = True,
         check_robots: bool | None = None,
+        cache_if: Callable[[FetchResult], bool] | None = None,
     ) -> FetchResult:
         """Pide una URL con GET respetando caché, robots.txt y la pausa mínima.
 
         `headers` sirve para claves de API: nunca se guardan ni forman parte de la clave de caché.
+        `cache_if` decide si la respuesta se guarda en caché (sin él, se guarda toda respuesta).
         """
         full_url = str(httpx.URL(url, params=params)) if params else url
         masked = mask_url(full_url)
@@ -165,7 +176,7 @@ class PoliteClient:
             if cached is not None:
                 return cached
         if late:
-            raise FetchError(f"Sin tiempo para {masked}: no está en caché")
+            raise DeadlineError(f"Sin tiempo para {masked}: no está en caché")
 
         should_check = self.respect_robots if check_robots is None else check_robots
         if should_check and not self.robots_allows(full_url):
@@ -181,7 +192,8 @@ class PoliteClient:
             from_cache=False,
             fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),
         )
-        self._write_cache(cache_key, result)
+        if cache_if is None or cache_if(result):
+            self._write_cache(cache_key, result)  # una respuesta de error no queda fija para mañana
         self._append_manifest(result)
         return result
 
@@ -253,7 +265,9 @@ class PoliteClient:
                         location = response.headers.get("location", "")
                         current = urljoin(current, location)
                         continue
-                    if response.status_code == 429 or response.status_code >= 500:
+                    if response.status_code == 429:
+                        raise RateLimitedFetchError(f"HTTP 429 en {mask_url(current)}")
+                    if response.status_code >= 500:
                         raise RetryableFetchError(f"HTTP {response.status_code} en {mask_url(current)}")
                     body = self._read_limited(response)
                     content_type = response.headers.get("content-type", "")

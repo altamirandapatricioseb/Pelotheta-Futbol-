@@ -31,12 +31,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
       - run: uv sync --locked
-      # Respuestas de API-Football (100 consultas por día): pasan de una corrida a la otra.
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      # Respuestas de API-Football (100 consultas por día): pasan de una corrida a la otra. La clave es "v2"
+      # para no restaurar la caché vieja, que guardó errores de cuota. Se guarda con always(): si la bajada
+      # termina en error o por tiempo, lo bajado igual queda para mañana.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: data/raw/cache/api_football
-          key: api-football-${{ github.run_id }}
-          restore-keys: api-football-
+          key: api-football-v2-${{ github.run_id }}
+          restore-keys: api-football-v2-
       - name: Bajar y subir lo que falta
         run: uv run python -m pipeline.backfill --out "$RUNNER_TEMP/parquet" --push --minutos "$MINUTOS"
         env:
@@ -46,3 +48,8 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_DATASET_REPO: ${{ secrets.HF_DATASET_REPO }}
           HF_PRIVATE_DATASET_REPO: ${{ secrets.HF_PRIVATE_DATASET_REPO }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always()
+        with:
+          path: data/raw/cache/api_football
+          key: api-football-v2-${{ github.run_id }}

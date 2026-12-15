@@ -715,9 +715,12 @@ def run(
             break
         try:
             raw, used = af.season_rows(*api_football, uid, year, af_budget)
-        except Exception:  # cuota, plan o un partido raro: lo bajado queda en caché para mañana
-            ex.league_broke(uid)
+        except af.ApiFootballQuotaError as exc:  # tope de día o minuto: lo bajado queda para mañana
+            print(f"API-Football: corte limpio ({exc}). Sigue mañana.", file=sys.stderr)
             break
+        except Exception:  # error real (clave, plan, liga, formato): va en rojo y se siguen las otras ligas
+            ex.league_broke(uid)
+            continue
         af_budget -= used
         profiles = lp.profiles(raw, year) if raw else []
         if profiles:
@@ -768,7 +771,14 @@ def main(argv: list[str] | None = None) -> int:
     af_key = os.environ.get("API_FOOTBALL_KEY", "")
     with contextlib.ExitStack() as stack:
         clients = {n: stack.enter_context(PoliteClient(n, deadline=deadline)) for n in names}
-        af_client = (stack.enter_context(PoliteClient(af.SOURCE)), af_key) if af_key and private else None
+        af_client = (
+            (
+                stack.enter_context(PoliteClient(af.SOURCE, min_delay=af.MIN_DELAY, deadline=deadline)),
+                af_key,
+            )
+            if af_key and private
+            else None
+        )
         written = run(manifest, read, Path(args.out), deadline, clients, bzzoiro, api_football=af_client)
     print(f"{len(written)} temporadas nuevas.", file=sys.stderr)
     if written and args.push:

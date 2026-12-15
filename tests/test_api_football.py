@@ -75,11 +75,22 @@ class FakeClient:
 
 
 def test_season_rows_waits_for_all_games_and_resumes_from_cache():
-    client = FakeClient()
-    rows, used = af.season_rows(client, "k", "uru-primera", 2023, budget=2)
+    client = FakeClient(fixtures=fixtures_body("Venezuela"))
+    rows, used = af.season_rows(client, "k", "ven-primera", 2023, budget=2)
     assert rows is None and used == 2  # lista y un partido: faltan dos
-    rows, used = af.season_rows(client, "k", "uru-primera", 2023, budget=5)
+    rows, used = af.season_rows(client, "k", "ven-primera", 2023, budget=5)
     assert used == 2 and rows is not None and len(rows) == 3
+
+
+def test_medio_anio_no_se_publica_como_temporada_entera():
+    client = FakeClient(fixtures=fixtures_body("Venezuela", "Primera División - Apertura"))
+    with pytest.raises(af.ApiFootballError, match="medio año"):
+        af.season_rows(client, "k", "ven-primera", 2023, budget=9)
+
+
+def test_paraguay_acepta_division_profesional():
+    client = FakeClient(fixtures=fixtures_body("Paraguay", "Division Profesional - Apertura"))
+    assert len(af.fixtures(client, "k", 250, 2023, "Paraguay")) == 3
 
 
 def test_af_pending_skips_published_profiles():

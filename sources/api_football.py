@@ -28,7 +28,7 @@ MIN_DELAY = 6.5
 # oficial de la API; Uruguay, Bolivia y Venezuela sin verificar: `fixtures` rechaza cualquier liga cuyo país
 # o nombre no coincidan, así que un id equivocado corta en rojo en vez de publicar otra liga.
 LEAGUES: dict[str, list[int]] = {
-    "uru-primera": [268],
+    "uru-primera": [268, 270],  # Apertura y Clausura
     "par-primera": [250, 252],  # Apertura y Clausura
     "bol-primera": [344],
     "ven-primera": [299],
@@ -101,7 +101,10 @@ def fixtures(
     out = []
     for f in data.get("response", []):
         league = f["league"]
-        if league.get("country") != country or "Primera" not in league.get("name", ""):
+        # Paraguay figura como «Primera Division» o «Division Profesional», según la época.
+        if league.get("country") != country or not any(
+            n in league.get("name", "") for n in ("Primera", "Profesional")
+        ):
             raise ApiFootballError(
                 f"el id {league_id} es «{league.get('name')}» de {league.get('country')}, "
                 f"se esperaba la Primera División de {country}"
@@ -192,6 +195,13 @@ def season_rows(
         found = fixtures(client, key, league_id, season, COUNTRY[uid])
         if found:
             print(f"API-Football {league_id} {season}: «{found[0]['league_name']}», {len(found)} partidos.")
+        # Con un solo torneo del año, media temporada se publicaría como entera.
+        if (
+            found
+            and len(LEAGUES[uid]) == 1
+            and any(n in found[0]["league_name"] for n in ("Apertura", "Clausura"))
+        ):
+            raise ApiFootballError(f"{uid}: «{found[0]['league_name']}» es medio año; falta el otro id")
         games += found
     rows: list[dict[str, Any]] = []
     complete = True

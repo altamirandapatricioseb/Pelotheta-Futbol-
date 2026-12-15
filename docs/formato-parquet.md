@@ -39,6 +39,7 @@ privado/                      → solo a un dataset privado (nunca público)
 | 1 | 7-dic-2026 | Tabla nueva (compatible): `league_result_previous` (Wikipedia, abierta): mismas columnas que `league_result`, solo de la temporada anterior (`temporada=` de ese año), aparte para que quien lee la temporada en curso no la mezcle |
 | 1 | 8-dic-2026 | Tabla nueva (compatible): `league_scorer` (Wikipedia, abierta): temporadas pasadas sin estadísticas por jugador, una fila por goleador y partido (`ext_id` y `match_date` del resultado publicado, `team_name`, `opponent`, `player_key`, `player_name`, `goals`, `penalty_goals`, `own_goals`); sin minutos, posición ni titularidad. Solo temporadas con el 90 % de los partidos cubiertos |
 | 1 | 9-dic-2026 | Sin cambio de columnas: en temporadas pasadas, `league_team_match` también sale de los resultados (`source` del resultado; sin árbitro ni formación; goles por tramo solo con minutos) y `league_match_event` de Wikipedia (`source = wikipedia`, solo goles; `period` 1 o 2 por el minuto). `league_scorer` cubre por club (90 % de sus partidos), con artículos de temporada de la Wikipedia en inglés |
+| 1 | 15-dic-2026 | Tablas nuevas (compatible, solo privado): el resto de las vistas de Boca (`team_match_master`, `player_master`, `conclusion`, `boca_weather`, `match_context`, `referee_stats` y otras). Desde 2026, la partición de una temporada queda congelada el 1 de enero siguiente (la de `equipo=`, el 1 de febrero): ni la exportación ni «Historial» pisan lo publicado (`is_frozen`) |
 
 Regla para cambiar el formato:
 

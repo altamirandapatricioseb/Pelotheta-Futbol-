@@ -35,6 +35,7 @@ import {
   type StatLine,
 } from '@/lib/models/league-market';
 import { SEASON, withPreviousSeason } from '@/lib/season';
+import { getSelectedSeason } from '@/lib/selected-season';
 import { backtestMetrics, goalsOnlyModel, outcomes, scoreMatrix } from '@/lib/models/predictor';
 import { dedupeGames, statTests } from '@/lib/models/stat-tests';
 import { type Candidate, type Feature, fitAlternatives } from '@/lib/models/styles';
@@ -186,16 +187,16 @@ const context = cache(async (uid: string): Promise<ClubContext | null> => {
 });
 
 /** Filas de una tabla en la partición de la liga del club (no las de otras ligas del país ni de copas). Los
- * modelos son de la temporada en curso, sea cual sea la elegida en el selector. */
+ * modelos son de la temporada elegida en el selector: de una cerrada, los que quedaron publicados. */
 async function leagueRows<T>(
   ctx: ClubContext,
   tabla: string,
   schema: z.ZodType<T>,
   priv = false,
-  season: number = SEASON,
+  season?: number,
 ): Promise<T[]> {
   if (!ctx.league) return [];
-  return (await readScoped(ctx.uid, tabla, schema, { priv, season }))
+  return (await readScoped(ctx.uid, tabla, schema, { priv, season: season ?? (await getSelectedSeason()) }))
     .filter((x) => x.league === ctx.league)
     .map((x) => x.row);
 }
@@ -262,7 +263,9 @@ const privateMatches = cache(async (uid: string): Promise<Record<string, unknown
   try {
     const [now, before] = await Promise.all([
       leagueRows(ctx, 'league_player_match', playerMatchSchema, true),
-      withPreviousSeason() ? leagueRows(ctx, 'league_player_match', playerMatchSchema, true, SEASON - 1) : [],
+      withPreviousSeason() && (await getSelectedSeason()) === SEASON
+        ? leagueRows(ctx, 'league_player_match', playerMatchSchema, true, SEASON - 1)
+        : [],
     ]);
     return [...now, ...carryOver(now, before)];
   } catch {

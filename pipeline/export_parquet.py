@@ -108,6 +108,31 @@ TABLES = [
     Table("player_style", "equipo", "restringida", "Estilos: incluye features crudas por 90"),
     Table("market_value_prediction", "equipo", "restringida", "Valor: incluye features crudas"),
     Table("club_season_stat", "liga", "restringida", "Promedios de clubes (StrikerAPI)"),
+    # El resto de lo que la base muestra de Boca: al cerrar la temporada, la base pasa a la siguiente y
+    # esto queda en su partición. Privado: mezcla fuentes cerradas. Los demás clubes tienen lo mismo en
+    # las tablas `league_*`.
+    *(
+        Table(view, "equipo", "restringida", note)
+        for view, note in (
+            ("team_match_master", "Partidos con todas sus estadísticas"),
+            ("player_master", "Tabla maestra del plantel"),
+            ("player_profile", "Fichas de jugadores"),
+            ("player_position", "Posición más jugada"),
+            ("player_shot_totals", "Remates por jugador y competición"),
+            ("player_stat_totals", "Totales por jugador y competición"),
+            ("team_window_value", "Métricas de equipo por competición"),
+            ("stat_value_detail", "Detalle de los índices propios"),
+            ("stat_test", "Pruebas estadísticas"),
+            ("conclusion", "Conclusiones de la temporada"),
+            ("boca_weather", "Clima por partido"),
+            ("boca_penalty", "Penales"),
+            ("match_context", "Técnicos y estadio por partido"),
+            ("boca_competition_metric", "Métricas por competición"),
+            ("market_value_coef", "Coeficientes del modelo de valor"),
+        )
+    ),
+    Table("referee_stats", "liga", "restringida", "Árbitros de la liga"),
+    Table("league_absences", "liga", "restringida", "Lesionados y suspendidos por club"),
     # Toda la liga desde Bzzoiro (no pasan por Supabase: no entran en 500 MB).
     Table("league_player_match", "liga", "restringida", "Crudo por jugador y partido", ("bzzoiro",)),
     Table("league_player_profile", "liga", "abierta", "Percentiles por posición: cálculo propio"),
@@ -386,14 +411,39 @@ def dataset_card(manifest: dict[str, Any]) -> str:
     )
 
 
-def keep_published(folder: Path, published: dict[str, Any] | None) -> None:
-    """Lo que esta corrida no reescribió (una liga sin turno o con error, una fase caída) sigue en el
+# Desde esta temporada los datos se juntan en vivo: son más que los que el historial puede volver a pedir.
+LIVE_SINCE = 2026
+
+
+def is_frozen(ruta: str, today: date) -> bool:
+    """Partición de una temporada en vivo que ya cerró: lo publicado no se pisa más. Cierra el 1 de enero
+    y no el 1 de febrero porque en enero las fuentes ya pasan a la temporada nueva y vaciarían la vieja.
+    Lo de `equipo=` sale de la base, que recién cierra la temporada con la actualización del 1 de enero:
+    se congela el 1 de febrero, cuando la base cambia de temporada.
+    Con `SEASON_YEAR` fijo en el entorno se puede reprocesar ese año a mano."""
+    found = re.search(r"/temporada=(\d{4})/", ruta)
+    if not found or ruta.endswith("/league_result_previous.parquet"):
+        return False
+    year = int(found[1])
+    current = today.year - 1 if "/equipo=" in ruta and today.month < 2 else today.year
+    return LIVE_SINCE <= year < current and os.environ.get("SEASON_YEAR", "").strip() != str(year)
+
+
+def keep_published(folder: Path, published: dict[str, Any] | None, today: date | None = None) -> None:
+    """Las temporadas cerradas (`is_frozen`) quedan como se publicaron. Además, lo que esta
+    corrida no reescribió (una liga sin turno o con error, una fase caída) sigue en el
     manifest con el archivo de la corrida anterior, que sigue en el repo: la web no lo pierde por una
     noche mala. Solo con la misma versión de esquema y tablas que todavía existen."""
     if not published or published.get("schema_version") != SCHEMA_VERSION:
         return
     path = folder / "manifest.json"
     manifest = json.loads(path.read_text("utf-8"))
+    today = today or date.today()
+    frozen = {r for f in published.get("archivos", []) if is_frozen(r := str(f.get("ruta")), today)}
+    for f in manifest["archivos"]:
+        if f["ruta"] in frozen:
+            (folder / f["ruta"]).unlink(missing_ok=True)  # si no, la subida pisa el publicado
+    manifest["archivos"] = [f for f in manifest["archivos"] if f["ruta"] not in frozen]
     written = {f["ruta"] for f in manifest["archivos"]}
     manifest["archivos"] += [
         f for f in published.get("archivos", []) if f.get("ruta") not in written and f.get("tabla") in BY_VIEW

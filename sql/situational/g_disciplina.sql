@@ -47,7 +47,7 @@ select 's077',
        case when rs.yellow_per_game >= 5 then '5 o más amarillas por partido' when rs.yellow_per_game >= 4 then '4 a 5'
             else 'Menos de 4' end,
        case when rs.yellow_per_game >= 5 then 1 when rs.yellow_per_game >= 4 then 2 else 3 end, v.match_id
-from v join api.referee_stats rs on rs.referee = v.referee and rs.season = 2026
+from v join api.referee_stats rs on rs.referee = v.referee and rs.season = (select max(season_year) from api.boca_match)
 union all
 -- s080: amarillas del rival.
 select 's080', t || ' o más amarillas del rival', o::int, match_id

@@ -293,6 +293,41 @@ def test_what_this_run_did_not_write_stays_published(tmp_path: Path) -> None:
     assert len(json.loads((tmp_path / "manifest.json").read_text("utf-8"))["archivos"]) == 2
 
 
+def test_a_closed_season_is_never_overwritten(tmp_path: Path, monkeypatch) -> None:
+    from datetime import date
+
+    monkeypatch.delenv("SEASON_YEAR", raising=False)
+    closed = "pais=BRA/liga=bra-serie-a/temporada=2026/league_standing.parquet"
+    new = closed.replace("standing", "squad")  # cerrada pero nunca publicada: entra
+    old = closed.replace("2026", "2019")  # historial: se puede mejorar
+    previous = closed.replace("standing", "result_previous")
+    current = closed.replace("2026", "2027")
+
+    def entry(ruta: str, filas: int) -> dict[str, Any]:
+        return {"ruta": ruta, "tabla": Path(ruta).stem, "filas": filas, "atribucion": []}
+
+    def run(today: date) -> dict[str, int]:
+        for ruta in (closed, new, old, previous, current):
+            (tmp_path / ruta).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / ruta).write_bytes(b"x")
+        mine = [entry(r, 1) for r in (closed, new, old, previous, current)]
+        (tmp_path / "manifest.json").write_text(json.dumps({"archivos": mine}), "utf-8")
+        published = [entry(r, 20) for r in (closed, old, previous, current)]
+        ex.keep_published(tmp_path, {"schema_version": ex.SCHEMA_VERSION, "archivos": published}, today)
+        files = json.loads((tmp_path / "manifest.json").read_text("utf-8"))["archivos"]
+        assert len(files) == 5
+        return {f["ruta"]: f["filas"] for f in files}
+
+    assert run(date(2027, 1, 1)) == {closed: 20, new: 1, old: 1, previous: 1, current: 1}
+    assert not (tmp_path / closed).exists()  # no se sube: el publicado queda
+    assert run(date(2026, 12, 31))[closed] == 1  # en curso: se actualiza todas las noches
+    team = "pais=ARG/equipo=arg-boca-juniors/temporada=2026/boca_match.parquet"
+    assert not ex.is_frozen(team, date(2027, 1, 31))  # la base cierra la temporada el 1 de enero
+    assert ex.is_frozen(team, date(2027, 2, 1))
+    monkeypatch.setenv("SEASON_YEAR", "2026")
+    assert run(date(2027, 3, 1))[closed] == 1  # reproceso a mano
+
+
 def test_past_its_deadline_the_client_serves_the_cache_and_downloads_nothing(tmp_path: Path) -> None:
     import hashlib
 

@@ -132,14 +132,28 @@ export const isCup = (league: string | null) => league?.includes('-copa-') ?? fa
 const inScope = (ruta: string, country: string, cups: boolean) =>
   ruta.startsWith(`pais=${country}/`) || (cups && ruta.startsWith('pais=CSA/'));
 
+const yearOf = (ruta: string) => Number(/temporada=(\d{4})/.exec(ruta)?.[1] ?? SEASON);
+/** Los archivos de la temporada en curso; de una liga que todavía no arrancó (febrero), los de la última
+ * que tiene, para que sus clubes no desaparezcan del selector. Primero los más nuevos: si un club cambió
+ * de categoría, vale la de ahora. */
+export function latestByLeague<F extends { ruta: string }>(files: readonly F[], current: number = SEASON): F[] {
+  const last = new Map<string | null, number>();
+  for (const { ruta } of files) {
+    last.set(leagueOf(ruta), Math.max(last.get(leagueOf(ruta)) ?? 0, Math.min(yearOf(ruta), current)));
+  }
+  return files
+    .filter(({ ruta }) => yearOf(ruta) >= (last.get(leagueOf(ruta)) ?? current))
+    .toSorted((a, b) => yearOf(b.ruta) - yearOf(a.ruta));
+}
+
 const countryTables = cache(async (country: string) => {
   const manifest = await getManifest();
   const tagged = <T>(tabla: string, schema: z.ZodType<T>) =>
     Promise.all(
-      manifest.archivos
-        // El índice de clubes es el de hoy: un club que bajó de categoría no aparece en la de antes.
-        .filter((f) => f.tabla === tabla && inScope(f.ruta, country, false) && inSeason(f.ruta, SEASON))
-        .map(async (f) => (await readTable(f.ruta, schema)).map((r) => ({ row: r, league: leagueOf(f.ruta) }))),
+      // El índice de clubes es el de hoy: un club que bajó de categoría no aparece en la de antes.
+      latestByLeague(manifest.archivos.filter((f) => f.tabla === tabla && inScope(f.ruta, country, false))).map(
+        async (f) => (await readTable(f.ruta, schema)).map((r) => ({ row: r, league: leagueOf(f.ruta) })),
+      ),
     );
   const [results, standings, profiled] = await Promise.all([
     tagged('league_result', resultClubsSchema),

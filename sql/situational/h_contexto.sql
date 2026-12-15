@@ -8,12 +8,12 @@ with v as (
 ),
 standing as (
   -- Puesto final de cada rival en la Tabla Anual de la liga (no el puesto a la fecha: estimado).
-  select team_name, rank from api.league_standing where season = 2026 and table_name like 'Tabla Anual%'
+  select team_name, rank from api.league_standing where season = (select max(season_year) from api.boca_match) and table_name like 'Tabla Anual%'
 ),
 conceded as (
   -- Goles recibidos por partido de cada club de la liga, en tercios.
   select team_name as team, ntile(3) over (order by value) as third
-  from api.club_season_stat where season = 2026 and stat_key = 'goals_against' and value is not null
+  from api.club_season_stat where season = (select max(season_year) from api.boca_match) and stat_key = 'goals_against' and value is not null
 ),
 by_rival as (
   select opponent, count(*) as games, sum(3 - points) as points_lost from v group by opponent

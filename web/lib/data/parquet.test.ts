@@ -7,7 +7,8 @@ vi.mock('server-only', () => ({}));
 // `cache` de React solo memoiza dentro de un render: en los tests cada llamada vuelve a leer.
 vi.mock('react', () => ({ cache: <T>(fn: T) => fn }));
 
-const { getClubContext, listClubs, listSeasons, nameMatcher, readScoped, slug } = await import('./parquet');
+const { getClubContext, latestByLeague, listClubs, listSeasons, nameMatcher, readScoped, slug } =
+  await import('./parquet');
 const { SEASON } = await import('@/lib/season');
 
 const FIXTURES = fileURLToPath(new URL('./__fixtures__/', import.meta.url));
@@ -77,6 +78,14 @@ describe('archivo abierto en Parquet', () => {
     );
     expect(await listSeasons('arg-club-a')).toEqual([SEASON, SEASON - 1]);
     expect(await listSeasons('arg-otro')).toEqual([SEASON]);
+  });
+
+  it('en febrero, una liga que no arrancó usa su última temporada y la que arrancó, solo la nueva', () => {
+    const files = ['a/temporada=2025', 'a/temporada=2026', 'b/temporada=2026', 'b/temporada=2027'].map((p) => ({
+      ruta: `pais=ARG/liga=${p}/league_result.parquet`,
+    }));
+    expect(latestByLeague(files, 2027).map((f) => f.ruta)).toEqual([files[3]?.ruta, files[1]?.ruta]);
+    expect(latestByLeague(files, 2026).map((f) => f.ruta)).toEqual([files[3]?.ruta, files[1]?.ruta, files[2]?.ruta]);
   });
 
   it('el id coincide con core.slug de la base', () => {

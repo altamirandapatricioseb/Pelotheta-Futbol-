@@ -13,8 +13,11 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import sys
 from collections import Counter, defaultdict
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
+from difflib import SequenceMatcher
 from typing import Any
 from urllib.parse import quote
 
@@ -29,6 +32,7 @@ from sources.promiedos import stadium_words
 # Liga del sistema → artículos de cada temporada en Wikipedia en español (fase, título). Perú tiene
 # un artículo por torneo (6b); su tabla oficial sale de EN_TABLES y acá no se calcula.
 LEAGUES: dict[str, list[tuple[str | None, str]]] = {
+    "bra-serie-b": [(None, "Campeonato Brasileño de Fútbol Serie B {year}")],
     "bol-primera": [(None, "Primera División de Bolivia {year}")],
     "ecu-serie-a": [
         (None, "Serie A de Ecuador {year}")
@@ -71,6 +75,63 @@ def canonical_names(games: list[wl.WikiGame]) -> dict[str, str]:
         if len(longer) == 1 and short in counts:
             counts[longer[0]].update(counts.pop(short))
     return {name: c.most_common(1)[0][0] for c in counts.values() for name in c}
+
+
+# Clubes que cambiaron de nombre en medio de una temporada (o que un artículo nombra cortado).
+RENAMED = {
+    "River Ecuador": "Guayaquil City",
+    "Montevideo City": "Montevideo City Torque",
+    "UTC": "Univ. Técnica de Cajamarca",
+}
+
+
+def merge_typos(games: list[wl.WikiGame]) -> list[wl.WikiGame]:
+    """Une las grafías de un mismo club que `canonical_names` no ve («Liverpol», «Wanderers» y «Montevideo
+    Wanderers»): nombres parecidos que nunca se enfrentaron y que solo juntos llegan a los partidos que
+    jugaron los demás."""
+    names = {n: RENAMED.get(c, c) for n, c in canonical_names(games).items()}
+    games = [replace(g, home_team=names[g.home_team], away_team=names[g.away_team]) for g in games]
+    played = Counter(t for g in games for t in (g.home_team, g.away_team))
+    met = {frozenset((g.home_team, g.away_team)) for g in games}
+    full = Counter(played.values()).most_common(1)[0][0] if played else 0
+    alias: dict[str, str] = {}
+    for few in sorted(played, key=lambda t: played[t]):
+        options = [
+            (max(SequenceMatcher(None, _key(few), _key(t)).ratio(), 0.9 * _same_words(few, t)), t)
+            for t in played
+            if t != few
+            and t not in alias
+            and played[few] <= played[t] < full
+            and played[few] + played[t] <= full
+            and frozenset((few, t)) not in met
+        ]
+        if options and max(options)[0] >= 0.8:
+            alias[few] = max(options)[1]
+    return [
+        replace(
+            g, home_team=alias.get(g.home_team, g.home_team), away_team=alias.get(g.away_team, g.away_team)
+        )
+        for g in games
+    ]
+
+
+def _same_words(a: str, b: str) -> bool:
+    """Las palabras propias de un nombre están todas en el otro («A.C.D. Lara» y «Deportivo Lara»)."""
+    x, y = ({w for w in _key(n).split("-") if len(w) > 3 and w != "deportivo"} for n in (a, b))
+    return bool(x and y) and (x <= y or y <= x)
+
+
+def is_whole(games: list[wl.WikiGame], min_games: int) -> bool:
+    """El torneo se leyó entero: todos los clubes jugaron casi lo mismo que los que más jugaron (las zonas
+    de distinto tamaño dan 0,93). Los dos de una final, que juegan uno más, no cuentan como tope."""
+    played = Counter(t for g in games for t in (g.home_team, g.away_team))
+    if len(games) < min_games:
+        return False
+    if sum(played.values()) >= 0.93 * sorted(played.values())[-3] * len(played):
+        return True
+    # Una rueda y después siguieron algunos (Venezuela 2025): los eliminados jugaron contra todos.
+    out = sum(n == len(played) - 1 for n in played.values())
+    return min(played.values()) == len(played) - 1 and out >= len(played) / 3
 
 
 def standings(games: list[LeagueResultRecord], season_year: int, table_name: str) -> list[StandingRecord]:
@@ -231,6 +292,12 @@ def tables(
         )
         for g, ph in zip(games, tags, strict=True)
     ]
+    # Dos etapas con las mismas fechas (Ecuador): el mismo cruce se repite y lo distingue el día.
+    repeated = {k for k, n in Counter(r.ext_id for r in records).items() if n > 1}
+    records = [
+        r.model_copy(update={"ext_id": f"{r.ext_id}-{r.match_date}"}) if r.ext_id in repeated else r
+        for r in records
+    ]
     official = league_uid in EN_TABLES  # con tabla oficial no se calcula otra
     return {
         "league_result": [r.model_dump(mode="json") for r in records],
@@ -253,8 +320,9 @@ def collect(
     titles: list[tuple[str | None, str]] | None = None,
     min_games: int = 0,
 ) -> dict[str, list[dict[str, Any]]]:
-    """`titles` reemplaza a los artículos de `LEAGUES` (temporadas pasadas con otro nombre); un artículo
-    que no existe o del que salen menos de `min_games` partidos (leído a medias) no se usa."""
+    """`titles` reemplaza a los artículos de `LEAGUES` (temporadas pasadas con otro nombre). Con
+    `min_games` es todo o nada: si un artículo no existe o se leyó a medias, la temporada queda vacía
+    (medio año no se publica como entero)."""
     games: list[wl.WikiGame] = []
     phases: list[str | None] = []
     fixtures: list[wl.WikiFixture] = []
@@ -263,15 +331,22 @@ def collect(
     for phase, title in titles or LEAGUES[league_uid]:
         path = title.format(year=season_year).replace(" ", "_")
         text = client.get(f"{wl.BASE_URL}/wiki/{quote(path)}?action=raw", use_cache=False).text()
-        found = wl.parse_games(text, season_year)
-        if len(found) < min_games:
-            continue
+        if min_games:
+            after = max((g.match_date for g in games), default=date(season_year, 1, 1))
+            found = merge_typos(wl.parse_games(text, season_year, after))
+            if not is_whole(found, min_games):
+                print(f"Aviso: «{path}» está incompleto ({len(found)} partidos); no se usa.", file=sys.stderr)
+                return {}
+        else:
+            found = wl.parse_games(text, season_year)
         games += found
         phases += [phase] * len(found)
         fixtures += wl.parse_fixtures(text, season_year, today or date.today())
         clubs = {**clubs, **wl.parse_clubs(text)}
         # Con un artículo por torneo (Perú) vale el último que publica goleadores: el torneo en curso.
         leaders = wl.parse_leaders(text) or leaders
+    if min_games:
+        games = merge_typos(games)  # «Melgar» en un torneo y «FBC Melgar» en el otro
     out = tables(games, league_uid, season_year, phases, clubs=clubs, weather=weather)
     names = canonical_names(games)
     out["league_fixture"] = fixture_rows(fixtures, names, league_uid, season_year, wl.SOURCE)

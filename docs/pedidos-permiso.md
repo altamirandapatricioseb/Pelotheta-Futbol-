@@ -4,6 +4,9 @@ Los manda o los hace el dueño. Ninguno cuesta plata ni pide tarjeta.
 
 ## 1. TheSportsDB: fechas de Brasil Série B
 
+**Ya casi no hace falta (15-dic)**: Wikipedia en español tiene Série B 2017–2026 con fecha. El permiso solo
+serviría para 2014–2016.
+
 Por qué: Wikipedia (pt y en) trae los 380 marcadores de cada Série B en una matriz, pero sin fecha. Sin
 fecha no se puede publicar `league_result`. La API gratis de TheSportsDB (clave pública `123`, 30
 consultas por minuto, sin cuenta) da los partidos de cada fecha con su día (`eventsround.php`, 10

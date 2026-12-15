@@ -17,7 +17,7 @@ Fuentes, en orden de preferencia para los resultados de una liga y temporada:
   completas).
 - OpenFootball (Brasil A y B, Colombia, Libertadores y Sudamericana; CC0).
 - Artículos de Wikipedia en español con otro nombre en temporadas pasadas (`HISTORY_TITLES`: Colombia,
-  Bolivia, Brasil, Perú).
+  Bolivia, Brasil, Perú, Chile, Paraguay, Uruguay, Ecuador, Venezuela), solo temporadas enteras.
 - La tabla oficial de la Wikipedia en inglés (Perú, Venezuela, Brasil B) reemplaza a la calculada.
 Antes de 2014 solo se buscan las ligas y años que alguna fuente cubre (hoy, Argentina). De las copas se
 publican solo resultados y fichas: una tabla única o situaciones de liga no tienen sentido en una copa.
@@ -54,7 +54,7 @@ import re
 import sys
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -81,19 +81,80 @@ FIRST_YEAR = fa.FIRST_YEAR
 WIKI_FROM = 2014  # Wikipedia y las tablas oficiales: antes no hay artículos con el formato que se lee
 CUP_VIEWS = {"league_result", "league_match_info"}
 # Artículos de temporadas pasadas que no siguen el nombre de `lw.LEAGUES` (revisados el 8-dic-2026).
-HISTORY_TITLES: dict[str, list[tuple[str | None, str]]] = {
+# Cada uno con los años que cubre, en el orden en que se jugaron: una temporada sale solo si se leyeron
+# enteros todos los suyos. `{next}` es el año siguiente en dos cifras (temporadas de agosto a junio, que
+# van en el año en que empiezan). Uruguay 2021 no tuvo Torneo Intermedio.
+HISTORY_TITLES: dict[str, list[tuple[str | None, str, Container[int]]]] = {
     "col-primera-a": [
-        ("Apertura", "Torneo Apertura {year} (Colombia)"),
-        ("Finalización", "Torneo Finalización {year} (Colombia)"),
+        ("Apertura", "Torneo Apertura {year} (Colombia)", {*range(2014, 2020), *range(2021, 2100)}),
+        ("Finalización", "Torneo Finalización {year} (Colombia)", {*range(2014, 2020), *range(2021, 2100)}),
+        (None, "Campeonato colombiano {year}", {2020}),
     ],
     "bol-primera": [
-        ("Apertura", "Torneo Apertura {year} (Bolivia)"),
-        ("Clausura", "Torneo Clausura {year} (Bolivia)"),
+        (None, "Primera División de Bolivia {year}-{next}", {2014, 2015}),
+        (None, "Primera División de Bolivia {year}", {2020}),
+        ("Apertura", "Torneo Apertura {year} (Bolivia)", {2016, 2017, 2018, 2019, 2022, 2024}),
+        ("Clausura", "Torneo Clausura {year} (Bolivia)", {2017, 2018, 2019, 2022, 2024}),
     ],
-    "bra-serie-a": [(None, "Campeonato Brasileño de Fútbol {year}")],
-    "per-liga-1": [(None, "Campeonato Descentralizado {year}")],
+    "bra-serie-a": [
+        (None, "Campeonato Brasileño de Fútbol {year}", {*range(2014, 2017), *range(2018, 2100)}),
+        (None, "Campeonato Brasileño de Fútbol Serie A {year}", {2017}),
+    ],
+    "bra-serie-b": [(None, "Campeonato Brasileño de Fútbol Serie B {year}", range(2017, 2100))],
+    "per-liga-1": [
+        (None, "Campeonato Descentralizado {year}", {2014, 2015, 2016}),
+        ("Verano", "Torneo de Verano {year} (Perú)", {2017, 2018}),
+        ("Apertura", "Torneo Apertura {year} (Perú)", {2017, 2018}),
+        ("Clausura", "Torneo Clausura {year} (Perú)", {2017, 2018}),
+        ("Fase 1", "Fase 1 {year} (Perú)", {2020, 2021}),
+        ("Fase 2", "Fase 2 {year} (Perú)", {2020, 2021}),
+    ],
+    "chi-primera": [
+        ("Clausura", "Torneo Clausura {year} (Chile)", range(2014, 2018)),
+        ("Apertura", "Torneo Apertura {year} (Chile)", range(2014, 2017)),
+        ("Transición", "Torneo de Transición {year} (Chile)", {2017}),
+        (None, "Primera División de Chile {year}", range(2018, 2025)),
+        (None, "Liga de Primera {year}", range(2025, 2100)),
+    ],
+    "par-primera": [
+        ("Apertura", "Anexo:Resultados del Torneo Apertura {year} (Paraguay)", range(2014, 2017)),
+        ("Clausura", "Anexo:Resultados del Torneo Clausura {year} (Paraguay)", range(2014, 2017)),
+        ("Apertura", "Torneo Apertura {year} (Paraguay)", range(2017, 2100)),
+        ("Clausura", "Torneo Clausura {year} (Paraguay)", range(2017, 2100)),
+    ],
+    "uru-primera": [
+        (None, "Campeonato Uruguayo de Primera División {year}-{next}", {2014, 2015}),
+        (None, "Campeonato Uruguayo de Primera División {year}", {2016}),
+        ("Apertura", "Torneo Apertura {year} (Uruguay)", range(2017, 2100)),
+        ("Intermedio", "Torneo Intermedio {year}", {*range(2017, 2021), *range(2022, 2100)}),
+        ("Clausura", "Torneo Clausura {year} (Uruguay)", range(2017, 2100)),
+    ],
+    "ecu-serie-a": [
+        (None, "Campeonato Ecuatoriano de Fútbol {year}", {2014, 2015}),
+        (None, "Campeonato Ecuatoriano de Fútbol Serie A {year}", range(2016, 2019)),
+    ],
+    "ven-primera": [
+        ("Clausura", "Torneo Clausura {year} (Venezuela)", {2014, 2015}),
+        ("Apertura", "Torneo Apertura {year} (Venezuela)", {2014, *range(2016, 2020)}),
+        ("Adecuación", "Torneo de Adecuación {year} (Venezuela)", {2015}),
+        ("Clausura", "Torneo Clausura {year} (Venezuela)", {2016, 2017, 2019}),
+        ("Clausura", "Anexo:Torneo Clausura {year} (Venezuela)", {2018}),
+        (None, "Primera División de Venezuela {year}", {2020}),
+        ("Apertura", "Torneo Apertura {year} (Venezuela)", {2025}),
+        ("Clausura", "Torneo Clausura {year} (Venezuela)", {2025}),
+    ],
 }
-MIN_GAMES = 60  # de un artículo leído a medias (Apertura 2022 de Bolivia: 16 de 240) no se usa nada
+# Publicadas a medias antes del 15-dic-2026 (un torneo de los dos, o el comienzo): partidos que tenían. Se
+# vuelven a bajar hasta que el manifest muestre más.
+HALF_SEASONS = {
+    ("bol-primera", 2018): 182,
+    ("bol-primera", 2019): 266,
+    ("bol-primera", 2022): 192,
+    ("bol-primera", 2024): 240,
+    ("per-liga-1", 2018): 240,
+    ("ven-primera", 2025): 35,
+}
+MIN_GAMES = 40  # por artículo; el Intermedio de Uruguay tiene 49 a 56
 VIEWS = ["league_result", "league_standing", "league_situation", "league_match_info", "league_leader"]
 Tables = dict[str, list[dict[str, Any]]]
 PLAYERS_FROM = 2018  # Bzzoiro: estadísticas por jugador desde 2018 (revisado el 8-dic-2026)
@@ -126,8 +187,17 @@ def _wikipedia(client: PoliteClient, uid: str, year: int) -> Tables:
     return out
 
 
+def history_titles(uid: str, year: int) -> list[tuple[str | None, str]]:
+    """(fase, artículo) de una temporada pasada que no sigue el nombre de `lw.LEAGUES`."""
+    return [
+        (phase, title.format(year=year, next=f"{(year + 1) % 100:02d}"))
+        for phase, title, years in HISTORY_TITLES.get(uid, [])
+        if year in years
+    ]
+
+
 def _wikipedia_history(client: PoliteClient, uid: str, year: int) -> Tables:
-    out = lw.collect(client, uid, year, titles=HISTORY_TITLES[uid], min_games=MIN_GAMES)
+    out = lw.collect(client, uid, year, titles=history_titles(uid, year), min_games=MIN_GAMES)
     out.pop("league_fixture", None)
     return out
 
@@ -174,9 +244,32 @@ def _futbol_argentino_games(client: PoliteClient, uid: str, year: int) -> Games:
     return fa.parse(client.get(fa.url_of(year)).text(), uid)  # un CSV por año para las cuatro ligas: en caché
 
 
+OPENFOOTBALL_FIRST = {"bra-serie-a", "bra-serie-b", "col-primera-a"}
+
+
+def has_history(uid: str, year: int) -> bool:
+    return bool(history_titles(uid, year))
+
+
 # (nombre de la fuente en el cliente, qué ligas y años cubre, cómo arma las tablas), en orden de preferencia.
 RESULT_SOURCES: list[tuple[str, Callable[[str, int], bool], Callable[..., Tables]]] = [
-    (wl.SOURCE, lambda uid, year: uid in lw.LEAGUES and year >= WIKI_FROM, _wikipedia),
+    # Primero los artículos con sus años a mano: Perú 2017 tiene además un Torneo de Verano que `_wikipedia`
+    # no conoce. Brasil y Colombia prefieren OpenFootball (al final de la lista).
+    (
+        wl.SOURCE,
+        lambda uid, year: uid not in OPENFOOTBALL_FIRST and has_history(uid, year),
+        _wikipedia_history,
+    ),
+    (
+        wl.SOURCE,
+        lambda uid, year: (
+            uid in lw.LEAGUES
+            and uid not in OPENFOOTBALL_FIRST  # Brasil B 2014–2016: artículo sin partidos
+            and year >= WIKI_FROM
+            and not has_history(uid, year)
+        ),
+        _wikipedia,
+    ),
     (sp.SOURCE, lambda uid, year: uid in lw.SPORTSPRESS and year >= 2025, _comunidadfutve),
     (
         sp.LIGAFUTVE_SOURCE,
@@ -193,7 +286,7 @@ RESULT_SOURCES: list[tuple[str, Callable[[str, int], bool], Callable[..., Tables
         lambda uid, year: of.url_of(uid, year) is not None,
         _from_games(of.SOURCE, _openfootball_games),
     ),
-    (wl.SOURCE, lambda uid, year: uid in HISTORY_TITLES and year >= WIKI_FROM, _wikipedia_history),
+    (wl.SOURCE, lambda uid, year: uid in OPENFOOTBALL_FIRST and has_history(uid, year), _wikipedia_history),
 ]
 
 
@@ -214,7 +307,9 @@ def done(manifest: dict[str, Any] | None) -> dict[tuple[str, int], set[str]]:
     for f in (manifest or {}).get("archivos", []):
         m = re.search(r"liga=([^/]+)/temporada=(\d{4})/", f.get("ruta", ""))
         if m:
-            out.setdefault((m[1], int(m[2])), set()).add(f.get("tabla", ""))
+            job, view = (m[1], int(m[2])), f.get("tabla", "")
+            if view != "league_result" or f.get("filas", 0) > HALF_SEASONS.get(job, -1):
+                out.setdefault(job, set()).add(view)
     return out
 
 
@@ -309,7 +404,9 @@ def partition(clients: dict[str, PoliteClient], uid: str, year: int, current: se
         ]
     if not any(out.values()):
         return {}
-    tag = {"country_code": uid[:3].upper(), "competition_uid": uid}
+    # Con `season` en todas: sin ella la ficha se repartía por el año del partido, y una temporada que
+    # cruza el año pisaba la ficha de la siguiente.
+    tag = {"country_code": uid[:3].upper(), "competition_uid": uid, "season": year}
     views = CUP_VIEWS if uid.startswith("csa-") else set(VIEWS)
     tagged = {view: [{**r, **tag} for r in rows] for view, rows in out.items() if view in views}
     tagged = {v: rows for v, rows in ex.same_names_as_table(tagged).items() if v in views and rows}
@@ -465,7 +562,7 @@ def wiki_titles(client: PoliteClient, uid: str, year: int) -> list[str]:
         return sorted(unquote(u.split("/wiki/", 1)[1]).replace("_", " ") for u in urls)
     if uid in CUP_TITLES:
         return [CUP_TITLES[uid].format(year=year)]
-    return [t.format(year=year) for _, t in [*lw.LEAGUES.get(uid, []), *HISTORY_TITLES.get(uid, [])]]
+    return [t.format(year=year) for _, t in [*lw.LEAGUES.get(uid, []), *history_titles(uid, year)]]
 
 
 def _about(title: str, year: int) -> bool:
@@ -645,11 +742,15 @@ def run(
         except Exception:  # un bug en una liga no tira lo ya armado de las otras
             ex.league_broke(uid)
             continue
-        if tables:
+        results = tables.get("league_result", [])
+        if tables and len(results) > HALF_SEASONS.get((uid, year), -1):
+            if (uid, year) in HALF_SEASONS:  # su cálculo por club ya está publicado, con media temporada
+                tag = {"country_code": uid[:3].upper(), "competition_uid": uid}
+                rows["league_team_match"] += [{**r, **tag} for r in team_matches(results, [])]
             for view, found in tables.items():
                 rows[view] += found
             written.append((uid, year))
-            print(f"{uid} {year}: {len(tables.get('league_result', []))} partidos.", file=sys.stderr)
+            print(f"{uid} {year}: {len(results)} partidos.", file=sys.stderr)
     wiki_deadline = min(deadline, time.monotonic() + WIKI_MINUTES * 60)
     for uid, year in scorer_pending(done(manifest)):
         if time.monotonic() > wiki_deadline:
@@ -670,7 +771,7 @@ def run(
         if lines:
             tag = {"country_code": uid[:3].upper(), "competition_uid": uid}
             rows["league_scorer"] += [{**r, **tag} for r in lines]
-            rows["league_match_event"] += [{**r, **tag} for r in events]
+            rows["league_match_event"] += [{**r, **tag, "season": year} for r in events]
             goals[(uid, year)] = events
             written.append((uid, year))
             print(f"{uid} {year}: {len(lines)} goleadores por partido (Wikipedia).", file=sys.stderr)

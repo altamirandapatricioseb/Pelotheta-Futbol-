@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 
 from sources import promiedos as pd
@@ -289,6 +290,52 @@ def test_wikipedia_tables_merge_spellings_and_skip_minutes() -> None:
     assert set(table) == {"Bolivar", "Real Oruro", "Aurora"}  # empate de grafías: queda la primera
     assert (table["Bolivar"]["points"], table["Bolivar"]["played"], table["Bolivar"]["rank"]) == (4, 2, 1)
     assert all(s["con_minutos"] == 0 for s in out["league_situation"])  # ni el 0 a 0 cuenta
+
+
+WIKI_OLD_ROUNDS = """===Fecha 7===
+{|class="wikitable"
+!colspan=5|17 goles
+|-
+!Equipo local!!Resultado!!Equipo visitante!!Estadio!!Día
+|-
+|Nacional||{{Enlace roto|1=[https://liga.example/1 3:1] |2=https://liga.example/1 |bot=x}}||Cerro
+|colspan=2|20 de diciembre
+|-
+|bgcolor#def|Liverpool|||1 − 0||Danubio||Belvedere||21 de diciembre
+|}
+===Fecha 8===
+{|class="wikitable"
+!Serie!!Local!!Resultado!!Visita!!Estadio!!Fecha
+|-
+|A||Cerro||2 - 2||Liverpol||Tróccoli||9 de enero
+|}"""
+
+
+def test_wikipedia_past_seasons_formats_and_year_rollover() -> None:
+    from sources import wikipedia_league as wl
+
+    games = wl.parse_games(WIKI_OLD_ROUNDS, 2020, after=date(2020, 10, 11))
+    assert [(g.round, g.match_date, g.home_team, g.home_goals, g.away_goals, g.away_team) for g in games] == [
+        (7, date(2020, 12, 20), "Nacional", 3, 1, "Cerro"),
+        (7, date(2020, 12, 21), "Liverpool", 1, 0, "Danubio"),
+        (8, date(2021, 1, 9), "Cerro", 2, 2, "Liverpol"),
+    ]
+
+
+def test_wikipedia_typos_merge_and_half_tournaments_are_not_whole() -> None:
+    from itertools import permutations
+
+    from pipeline import league_wikipedia as lw
+    from sources import wikipedia_league as wl
+
+    clubs = ["Nacional", "Cerro", "Liverpool", "Danubio"]
+    games = [wl.WikiGame(1, date(2020, 3, 1), a, b, 1, 0, None) for a, b in permutations(clubs, 2)]
+    typo = [replace(games[0], away_team="Cero"), *games[1:]]
+    merged = lw.merge_typos(typo)
+    assert {g.home_team for g in merged} | {g.away_team for g in merged} == set(clubs)
+    season = [wl.WikiGame(1, date(2020, 3, 1), a, b, 1, 0, None) for a, b in permutations("ABCDEFGHIJKL", 2)]
+    assert lw.is_whole(season, 40) and not lw.is_whole(season, 133)
+    assert not lw.is_whole(season[:66], 40)  # seis clubes con 16 partidos y seis con 6
 
 
 SPORTS_TABLES = """==Torneo Apertura==

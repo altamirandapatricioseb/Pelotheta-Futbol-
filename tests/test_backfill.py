@@ -151,14 +151,14 @@ def test_pending_skips_what_is_published_and_the_current_season() -> None:
         {
             "archivos": [
                 _file("bra-serie-a", 2024, "league_result"),
-                _file("ven-primera", 2019, "league_standing"),
+                _file("bra-serie-b", 2015, "league_standing"),
                 _file("per-liga-1", 2022, "league_standing"),
             ]
         }
     )
     jobs = bf.pending(published, last_year=2024)
     assert ("bra-serie-a", 2024) not in jobs and ("bra-serie-b", 2024) in jobs
-    assert ("ven-primera", 2019) not in jobs  # sin fuente de resultados ese año: la tabla alcanza
+    assert ("bra-serie-b", 2015) not in jobs  # sin fuente de resultados ese año: la tabla alcanza
     assert ("per-liga-1", 2022) in jobs  # Wikipedia da sus resultados: falta league_result
     assert jobs[0][1] == 2024 and all(year <= 2024 for _, year in jobs)
     assert all(year < SEASON_YEAR for _, year in bf.pending({}))
@@ -168,12 +168,28 @@ def test_pending_skips_what_is_published_and_the_current_season() -> None:
     assert min(year for _, year in old) == 1985
 
 
+def test_a_season_published_by_half_is_fetched_again_until_it_has_more_games() -> None:
+    file = _file("bol-primera", 2022, "league_result")
+    half = bf.done({"archivos": [{**file, "filas": 192}]})
+    assert ("bol-primera", 2022) in bf.pending(half)
+    assert ("bol-primera", 2022) not in bf.pending(bf.done({"archivos": [{**file, "filas": 320}]}))
+
+
+def test_history_titles_follow_the_name_of_each_year() -> None:
+    assert bf.history_titles("uru-primera", 2014) == [
+        (None, "Campeonato Uruguayo de Primera División 2014-15")
+    ]
+    assert [phase for phase, _ in bf.history_titles("uru-primera", 2021)] == ["Apertura", "Clausura"]
+    assert [phase for phase, _ in bf.history_titles("chi-primera", 2017)] == ["Clausura", "Transición"]
+    assert bf.history_titles("bra-serie-b", 2015) == []
+
+
 def test_run_writes_each_season_in_its_partition_and_resumes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     games: bf.Games = [
         ("Fase", WikiGame(1, date(2024, 3, 1), "Flamengo RJ", "Santos FC", 2, 0, None)),
-        ("Fase", WikiGame(2, date(2024, 3, 8), "Santos FC", "Flamengo RJ", 1, 1, None)),
+        ("Fase", WikiGame(2, date(2025, 1, 8), "Santos FC", "Flamengo RJ", 1, 1, None)),  # cruza el año
     ]
     source = bf._from_games("openfootball", lambda client, uid, year: games)
     monkeypatch.setattr(bf, "RESULT_SOURCES", [("openfootball", lambda uid, year: year == 2024, source)])
@@ -196,6 +212,7 @@ def test_run_writes_each_season_in_its_partition_and_resumes(
         files
     )
     assert files[f"{part}/league_result.parquet"]["fuentes"] == ["openfootball"]
+    assert files[f"{part}/league_match_info.parquet"]["filas"] == 2
     standing = pq.read_table(tmp_path / "publico" / part / "league_standing.parquet").to_pylist()
     assert [(r["team_name"], r["points"]) for r in standing] == [("Flamengo RJ", 4), ("Santos FC", 1)]
     # Sin tiempo no empieza ninguna liga.

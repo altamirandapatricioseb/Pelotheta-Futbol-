@@ -9,10 +9,11 @@ Sirve igual para temporadas pasadas (etapa 9).
 
 from __future__ import annotations
 
+import calendar
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 SOURCE = "wikipedia"
@@ -24,9 +25,10 @@ MONTHS = {
 }  # fmt: skip
 TABLE_RE = re.compile(r"^\{\|(.*?)^\|\}", re.S | re.M)
 ROUND_RE = re.compile(r"\bFecha\s+(\d+)\b")
-SCORE_RE = re.compile(r"^(\d+)\s*[-–—:]\s*(\d+)")
+SCORE_RE = re.compile(r"^(\d+)\s*[-–—−:]\s*(\d+)")
 DATE_RE = re.compile(r"(\d{1,2})\s+de\s+([a-záéíóú]+)(?:\s+de\s+(\d{4}))?", re.I)
 ROWSPAN_RE = re.compile(r"rowspan\s*=\s*\"?(\d+)", re.I)
+COLSPAN_RE = re.compile(r"colspan\s*=\s*\"?(\d+)", re.I)
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,7 @@ def clean(text: str) -> str:
     """Texto visible de una celda de wikitexto."""
     text = re.sub(r"<ref[^>]*/>|<ref[^>]*>.*?</ref>", "", text, flags=re.S)
     text = re.sub(r"\{\{(?:nowrap|small|nobr)\|([^{}]*)\}\}", r"\1", text, flags=re.I)
+    text = re.sub(r"\{\{enlace roto\|1=\s*(\[[^\]]*\])[^{}]*\}\}", r"\1", text, flags=re.I)
     while "{{" in text and (stripped := re.sub(r"\{\{[^{}]*\}\}", "", text)) != text:
         text = stripped
     text = re.sub(r"\[\[(?:Archivo|File|Imagen|Image):[^\]]*\]\]", "", text, flags=re.I)
@@ -92,21 +95,23 @@ def clean(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _cell(raw: str) -> tuple[str, int]:
-    """(texto, rowspan) de una celda: lo que va antes del primer «|» suelto son atributos."""
+def _cell(raw: str) -> tuple[str, int, int]:
+    """(texto, rowspan, colspan) de una celda: lo que va antes del primer «|» suelto son atributos."""
     parts = _split_top(raw, "|")
-    attrs, content = (parts[0], "|".join(parts[1:])) if len(parts) > 1 and "=" in parts[0] else ("", raw)
-    span = ROWSPAN_RE.search(attrs)
-    return clean(content), int(span.group(1)) if span else 1
+    # También «||1 - 0» (barra de más) y «bgcolor#def|…» (atributo mal escrito).
+    is_attrs = len(parts) > 1 and ("=" in parts[0] or not parts[0].strip() or "bgcolor" in parts[0])
+    attrs, content = (parts[0], "|".join(parts[1:])) if is_attrs else ("", raw)
+    down, across = (int(m.group(1)) if m else 1 for m in (r.search(attrs) for r in (ROWSPAN_RE, COLSPAN_RE)))
+    return clean(content), down, across
 
 
 def table_rows(body: str) -> tuple[list[str], list[list[str]]]:
-    """Encabezados (todas las celdas «!») y filas de datos con los rowspan ya repartidos."""
+    """Encabezados (todas las celdas «!») y filas de datos con los rowspan y colspan ya repartidos."""
     headers: list[str] = []
     rows: list[list[str]] = []
     carry: dict[int, tuple[int, str]] = {}  # columna → (filas que faltan, valor)
     for chunk in re.split(r"^\|-.*$", body, flags=re.M):
-        cells: list[tuple[str, int]] = []
+        cells: list[tuple[str, int, int]] = []
         is_header = False
         for line in chunk.splitlines():
             if line.startswith("!"):
@@ -117,10 +122,11 @@ def table_rows(body: str) -> tuple[list[str], list[list[str]]]:
         if not cells:
             continue
         if is_header:
-            headers += [c for c, _ in cells]
+            headers += [c for c, *_ in cells]
             continue
         row: list[str] = []
-        pending = iter(cells)
+        # Tope de 30 columnas: un colspan mal escrito no arma una fila gigante.
+        pending = iter([(text, down) for text, down, across in cells for _ in range(min(across, 30))])
         while True:
             col = len(row)
             if col in carry:
@@ -151,27 +157,49 @@ def _date(text: str, season_year: int) -> date | None:
         return None
 
 
+GROUP_COLS = {"serie", "grupo", "zona"}
+# Chile rotula «Visita» y Paraguay «Día» lo que las demás ligas llaman «Visitante» y «Fecha».
+COLUMN_ALIASES = {
+    "visita": "visitante", "dia": "fecha", "equipo local": "local", "equipo visitante": "visitante",
+    "equipo 1": "local", "equipo 2": "visitante",
+}  # fmt: skip
+ROLL_DAYS = 120  # una fecha del torneo tan anterior a la previa ya es del año siguiente
 HOUR_RE = re.compile(r"\b([01]?\d|2[0-3])[:.]([0-5]\d)\b")
 
 
-def _round_rows(wikitext: str, season_year: int) -> list[tuple[int | None, date, dict[str, str]]]:
+def _round_rows(
+    wikitext: str, season_year: int, after: date | None = None
+) -> list[tuple[int | None, date, dict[str, str]]]:
     """(fecha del torneo, día, celdas por columna) de cada fila de las tablas por fecha (columnas
-    Local, Resultado, Visitante y Fecha; Estadio, Hora y Árbitro si están)."""
+    Local, Resultado, Visitante y Fecha; Estadio, Hora y Árbitro si están). `after`: día desde el que
+    sigue el torneo; con él, un día sin año muy anterior a la fecha previa es del año siguiente."""
     out = []
-    for body in TABLE_RE.findall(wikitext):
-        headers, rows = table_rows(body)
-        names = [_norm(h) for h in headers]
-        # Lo anterior a «Local» es el título de la tabla («Fecha 3»).
-        cols = names[names.index("local") :] if "local" in names else []
+    for table in TABLE_RE.finditer(wikitext):
+        headers, rows = table_rows(table.group(1))
+        names = [COLUMN_ALIASES.get(n, n) for n in map(_norm, headers)]
+        # Lo anterior a «Local» es el título de la tabla («Fecha 3»), salvo la columna del grupo.
+        start = names.index("local") if "local" in names else len(names)
+        before = names[start - 1] if start else None
+        wider = bool(rows) and len(rows[0]) > len(names) - start  # columna sin título antes de «Local»
+        start -= before in GROUP_COLS or (before == "" and wider)
+        cols = names[start:]
         if not {"local", "resultado", "visitante", "fecha"} <= set(cols):
             continue
-        title = ROUND_RE.search(" ".join(headers))
+        path = _heading_path(wikitext, table.start())
+        title = ROUND_RE.search(" ".join(headers)) or ROUND_RE.search(path[-1] if path else "")
+        days = []
         need = max(cols.index(n) for n in ("local", "resultado", "visitante", "fecha"))
         for row in rows:
             day = _date(row[cols.index("fecha")], season_year) if len(row) > need else None
             if day is not None:
+                explicit = re.search(r"\d{4}", row[cols.index("fecha")])
+                if after and not explicit and (after - day).days > ROLL_DAYS:
+                    day += timedelta(days=366 if calendar.isleap(day.year + (day.month > 2)) else 365)
+                days.append(day)
                 cells = {c: row[i] for i, c in enumerate(cols) if i < len(row)}
                 out.append((int(title.group(1)) if title else None, day, cells))
+        if after and days:
+            after = sorted(days)[len(days) // 2]
     return out
 
 
@@ -180,10 +208,11 @@ def _hour(text: str | None) -> str | None:
     return f"{int(m.group(1)):02d}:{m.group(2)}" if m else None
 
 
-def parse_games(wikitext: str, season_year: int) -> list[WikiGame]:
-    """Partidos jugados de las tablas por fecha, con estadio, hora y árbitro si la tabla los trae."""
+def parse_games(wikitext: str, season_year: int, after: date | None = None) -> list[WikiGame]:
+    """Partidos jugados de las tablas por fecha, con estadio, hora y árbitro si la tabla los trae.
+    `after` activa el paso al año siguiente (ver `_round_rows`)."""
     games = []
-    for rnd, day, cells in _round_rows(wikitext, season_year):
+    for rnd, day, cells in _round_rows(wikitext, season_year, after):
         score = SCORE_RE.match(cells["resultado"])
         if not score:
             continue  # sin jugar o suspendido

@@ -66,7 +66,8 @@ def classify(path: str) -> tuple[str, str, str, str]:
 def cases(report: Path, prefix: str) -> list[tuple[str, str, str]]:
     """(ruta del test, nombre, estado) de cada caso de un reporte JUnit."""
     out = []
-    for case in ET.parse(report).getroot().iter("testcase"):  # noqa: S314
+    # El reporte lo escriben nuestros propios pytest y vitest: no es XML de terceros.
+    for case in ET.parse(report).getroot().iter("testcase"):  # noqa: S314  # nosemgrep
         where = case.get("file") or case.get("classname") or ""
         if prefix == "pytest":
             where = where.replace(".", "/") + ".py"

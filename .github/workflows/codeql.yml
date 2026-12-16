@@ -60,8 +60,10 @@ jobs:
                   props = rules.get(res["ruleId"], {}).get("properties", {})
                   sev = float(props.get("security-severity", 0) or 0)
                   if sev >= 7.0:
-                      uri = res["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
-                      high.append(f"{res['ruleId']} ({sev}): {uri}")
+                      loc = res["locations"][0]["physicalLocation"]
+                      uri, line = loc["artifactLocation"]["uri"], loc.get("region", {}).get("startLine", 1)
+                      high.append(f"{res['ruleId']} ({sev}): {uri}:{line}")
+                      print(f"::error file={uri},line={line}::{res['ruleId']} ({sev})")
           print(" | ".join(high) or "Sin hallazgos altos ni críticos.")
           sys.exit(1 if high else 0)
           PY

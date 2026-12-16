@@ -87,3 +87,41 @@ def test_anexo_en_espanol_posicion_con_rowspan_y_fecha_de_nacimiento():
 
 def test_anexo_sin_plantilla_no_tiene_filas():
     assert parse_es_annex("== Pretemporada ==", "Club", 2019) == []
+
+
+TEMPLATE_ANNEX = """== Plantilla ==
+=== Jugadores ===
+{{Jugador de fútbol|no=1|nat=ECU|pos=POR|name=[[Adrián Bone]]|edad={{edad|8|9|1988}}
+}}
+{{Jugador de fútbol
+|no=2
+|nat=ARG|pos=DEF
+|name=[[Pedro Ortiz Angulo|Pedro Ortiz]] {{cap}}
+|edad={{edad|19|02|1990}}
+}}
+{{Jugador de fútbol|num='''9'''|nombre=[[Mauro Quiroga]]|nac=Perú|pos=DEL|edad={{edad|7|12|1989}}}}
+"""
+
+
+def test_anexo_en_espanol_con_plantillas_jugador_de_futbol():
+    rows = {r["player_name"]: r for r in parse_es_annex(TEMPLATE_ANNEX, "Independiente del Valle", 2022)}
+    assert set(rows) == {"Adrián Bone", "Pedro Ortiz", "Mauro Quiroga"}
+    assert rows["Adrián Bone"]["position_group"] == "Arquero"
+    assert rows["Adrián Bone"]["birth_date"] == "1988-09-08"
+    assert rows["Pedro Ortiz"]["shirt"] == 2  # plantilla en varias líneas
+    assert rows["Pedro Ortiz"]["position_group"] == "Defensor"
+    assert rows["Mauro Quiroga"]["shirt"] == 9  # `num='''9'''` con apóstrofes y `nombre=`
+    assert rows["Mauro Quiroga"]["nationality"] == "Perú"
+
+
+def test_anexo_en_espanol_tabla_de_una_fila_por_jugador():
+    annex = (
+        "== Jugadores ==\n"
+        '| 25 || {{por}} || {{bandera|Ecuador}} || align="left" | [[Daniel Viteri]]\n'
+        "|| 37 || 2018\n"
+        "| 2 || {{def}} || {{bandera|Ecuador}} || [[Jorge Guagua|Guagua]]\n"
+    )
+    rows = {r["player_name"]: r for r in parse_es_annex(annex, "Guayaquil City", 2019)}
+    assert rows["Daniel Viteri"]["shirt"] == 25
+    assert rows["Daniel Viteri"]["position_group"] == "Arquero"
+    assert rows["Jorge Guagua"]["position_group"] == "Defensor"

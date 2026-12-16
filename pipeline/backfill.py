@@ -587,18 +587,24 @@ def club_boxes(client: PoliteClient, titles: list[str], year: int) -> list[wm.Bo
     return boxes
 
 
+# Países cuyos planteles salen de anexos en español (Wikipedia en inglés tiene pocos clubes ahí): se
+# vuelven a buscar aunque el año ya tenga plantel, así suman los clubes que faltaban.
+ES_SQUAD_COUNTRIES = {"ecu", "per", "ven"}
+
+
 def squad_pending(published: dict[tuple[str, int], set[str]]) -> list[tuple[str, int]]:
-    """(liga, temporada) con resultados y sin plantel, de clubes con artículo de temporada en inglés.
-    Bolivia queda afuera a propósito: no se publica ese plantel. Desde 2014 (los artículos de club)."""
+    """(liga, temporada) con resultados y plantel pendiente: sin plantel, o de un país con anexos en español.
+    Bolivia queda afuera a propósito: no se publica ese plantel. Desde 2014 (los artículos de club).
+    Al volver a buscar, el plantel sale de las dos fuentes juntas, así la partición no pierde filas."""
     return sorted(
         (
             (uid, year)
             for (uid, year), have in published.items()
             if 2014 <= year < SEASON_YEAR
-            and uid[:3] in EN_CLUB_SEASONS
+            and (uid[:3] in EN_CLUB_SEASONS or uid[:3] in ES_SQUAD_COUNTRIES)
             and uid[:3] != "bol"
             and "league_result" in have
-            and "league_squad" not in have
+            and ("league_squad" not in have or uid[:3] in ES_SQUAD_COUNTRIES)
         ),
         key=lambda job: (-job[1], job[0]),
     )

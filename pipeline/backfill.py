@@ -620,6 +620,37 @@ def club_squads(client: PoliteClient, titles: list[str], teams: set[str], year: 
     return rows
 
 
+def es_squads(client: PoliteClient, uid: str, year: int, teams: set[str]) -> list[dict[str, Any]]:
+    """Plantel de cada club desde el anexo en español de su temporada («Anexo:Temporada {año} del {club}»).
+    Los clubes se toman de los enlaces del artículo en español de la liga; el anexo se busca con el nombre
+    del artículo del club, en «del» y en «de». Sin anexo, el club no tiene fila."""
+    rows: list[dict[str, Any]] = []
+    for title in wiki_titles(client, uid, year):
+        try:
+            text = client.get(f"{wl.BASE_URL}/wiki/{quote(title.replace(' ', '_'))}?action=raw").text()
+            if target := wm.redirect_target(text):  # `action=raw` no sigue la redirección
+                text = client.get(f"{wl.BASE_URL}/wiki/{quote(target.replace(' ', '_'))}?action=raw").text()
+        except lw.ERRORS:
+            continue
+        links = {m.strip() for m in re.findall(r"\[\[([^\]|#:]+)(?:\|[^\]]*)?\]\]", text)}
+        for link in sorted(links):
+            team = next((t for t in sorted(teams) if _core(t) & _core(link)), None)
+            if team is None:
+                continue
+            for prep in ("del", "de"):
+                annex = f"Anexo:Temporada {year} {prep} {link}"
+                try:
+                    body = client.get(
+                        f"{wl.BASE_URL}/wiki/{quote(annex.replace(' ', '_'))}?action=raw"
+                    ).text()
+                except lw.ERRORS:
+                    continue
+                if found := ws.parse_es_annex(body, team, year):
+                    rows += [{**r, "season": year} for r in found]
+                    break
+    return rows
+
+
 def wiki_titles(client: PoliteClient, uid: str, year: int) -> list[str]:
     """Artículos de Wikipedia de una liga y temporada: los de `futbol-argentino-data` (cada fila trae el
     suyo), los de las copas y los que ya leen los resultados."""
@@ -850,6 +881,8 @@ def run(
             wiki = clients[wl.SOURCE]
             teams = {r[k] for r in results for k in ("home_team", "away_team")}
             squads = club_squads(wiki, club_season_titles(wiki, uid, year, teams), teams, year)
+            have = {r["team_name"] for r in squads}
+            squads += es_squads(wiki, uid, year, teams - have)
         except Exception:  # un club raro no corta las otras ligas
             ex.league_broke(uid)
             continue

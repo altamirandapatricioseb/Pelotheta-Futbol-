@@ -68,3 +68,96 @@ def parse_squad(text: str, team_name: str) -> list[dict[str, Any]]:
             },
         )
     return list(rows.values())
+
+
+# Anexos en español («Anexo:Temporada {año} del {club}»): la plantilla es una tabla con N.º, nombre, posición
+# (con rowspan: la celda sale una sola vez por grupo), edad `{{edad|día|mes|año}}`, goles y asistencias.
+ES_POSITIONS = {
+    "portero": "Arquero",
+    "defensa": "Defensor",
+    "defensor": "Defensor",
+    "lateral": "Defensor",
+    "central": "Defensor",
+    "mediocampista": "Mediocampista",
+    "centrocampista": "Mediocampista",
+    "volante": "Mediocampista",
+    "delantero": "Delantero",
+    "atacante": "Delantero",
+    "extremo": "Delantero",
+}
+ES_EDAD_RE = re.compile(r"\{\{edad\|(\d{1,2})\|(\d{1,2})\|(\d{4})")
+ES_ATTR_RE = re.compile(r'^\s*((?:[a-z]+\s*=\s*"?[^"|]*"?\s*)+)\|(?!\|)(.*)$', re.DOTALL)
+
+
+def _es_cells(block: str) -> list[list[str]]:
+    """Filas de una tabla wiki: cada una, la lista de celdas con sus atributos (`rowspan=…|`) quitados."""
+    rows: list[list[str]] = []
+    for raw_row in block.split("|-")[1:]:
+        cells: list[str] = []
+        for line in raw_row.splitlines():
+            if line[:1] not in ("|", "!"):
+                if cells and line.strip():
+                    cells[-1] += " " + line.strip()
+                continue
+            content = line[1:]
+            # varias celdas en una línea («| a || b»)
+            parts = content.split("||") if line[0] == "|" and "||" in content else [content]
+            for part in parts:
+                attr = ES_ATTR_RE.match(part)
+                cells.append(attr[2] if attr and "[[" not in attr[1] else part)
+        rows.append(cells)
+    return rows
+
+
+def _es_name(cell: str) -> str | None:
+    text = re.sub(r"\[\[Archivo:[^\]]*\]\]|\{\{[^{}]*\}\}|<[^>]+>", " ", cell)
+    text = re.sub(r"'{2,}", "", text)
+    for link in re.finditer(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]", text):
+        return (link[2] or link[1]).strip()
+    text = re.sub(r"\s+", " ", text).strip()
+    return text or None
+
+
+def parse_es_annex(text: str, team_name: str, year: int) -> list[dict[str, Any]]:
+    """Plantilla de un anexo en español («Plantilla completa») con la forma de `league_squad`."""
+    start = text.find("=== Plantilla completa ===")
+    if start < 0:
+        return []
+    end = text.find("|}", start)
+    block = text[start : end if end > 0 else None]
+    out: dict[str, dict[str, Any]] = {}
+    position: str | None = None
+    for cells in _es_cells(block):
+        if not cells or not re.search(r"\d", cells[0]):
+            continue  # encabezado, o fila sin número
+        number = re.search(r"\d+", re.sub(r"'''", "", cells[0]))
+        if number is None:
+            continue
+        rest = cells[1:]
+        name = _es_name(rest[0]) if rest else None
+        if not name:
+            continue
+        pos_cell = rest[1] if len(rest) > 1 else ""
+        if "{{edad" not in pos_cell:  # la columna de posición solo aparece al comienzo del grupo
+            visible = re.sub(r"\[\[(?:[^\]|]*\|)?([^\]]+)\]\]", r" \1 ", pos_cell)  # texto visible del enlace
+            words = re.findall(r"[a-záéíóúñ]+", re.sub(r"\{\{[^{}]*\}\}", " ", visible).lower())
+            position = next((ES_POSITIONS[w] for w in words if w in ES_POSITIONS), position)
+        edad = next((m for c in rest for m in [ES_EDAD_RE.search(c)] if m), None)
+        birth = f"{edad[3]}-{int(edad[2]):02d}-{int(edad[1]):02d}" if edad else None
+        age = year - int(edad[3]) if edad else None
+        out.setdefault(
+            name,
+            {
+                "team_name": team_name,
+                "player_name": name,
+                "player_key": player_key(name),
+                "shirt": int(number[0]),
+                "position_group": position,
+                "birth_date": birth,
+                "age": age,
+                "height_cm": None,
+                "nationality": None,
+                "source": SOURCE,
+            },
+        )
+    return list(out.values())

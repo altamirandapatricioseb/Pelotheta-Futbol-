@@ -75,6 +75,7 @@ from sources import promiedos as pd
 from sources import sportspress as sp
 from sources import wikipedia_league as wl
 from sources import wikipedia_matches as wm
+from sources import wikipedia_squad as ws
 from sources.http_client import PoliteClient
 from sources.wikipedia_league import WikiGame
 
@@ -189,7 +190,7 @@ BZZOIRO_BUDGET = 4400  # de 7500 consultas por día; la exportación diaria usa 
 SECONDS_PER_CALL = 2  # medido: 316 consultas en 596 s; una temporada que no entra en el tiempo no empieza
 PLAYER_VIEWS = ["league_player_match", "league_player_profile", *sorted(ex.LEAGUE_MATCH_VIEWS)]
 # Cálculos propios y goles de Wikipedia de temporadas ya publicadas.
-OWN_VIEWS = ["league_scorer", "league_match_event", "league_team_match"]
+OWN_VIEWS = ["league_scorer", "league_match_event", "league_team_match", "league_squad"]
 CALLS_PER_GAME = 3  # estadísticas por jugador, alineaciones y estadísticas del partido
 PLAYER_LEAGUES = [uid for uid in bz.LEAGUES if uid != "csa-eliminatorias"]  # no va por temporada
 MIN_SCORER_COVERAGE = 0.9
@@ -199,6 +200,10 @@ SCORER_SEASONS = {
     "arg-liga-profesional-argentina": range(2010, PLAYERS_FROM),
     "csa-copa-libertadores": range(2014, PLAYERS_FROM),
     "csa-copa-sudamericana": range(2014, PLAYERS_FROM),
+    # Incidencias (goles con minuto) de Ecuador, Perú y Venezuela: las cajas de sus artículos de liga.
+    "ecu-serie-a": range(2014, 2100),
+    "per-liga-1": range(2014, 2100),
+    "ven-primera": range(2014, 2100),
 }
 MAX_WIKI_PAGES = 12  # artículo, redirecciones y anexos de una liga y temporada
 CUP_TITLES = {
@@ -582,6 +587,39 @@ def club_boxes(client: PoliteClient, titles: list[str], year: int) -> list[wm.Bo
     return boxes
 
 
+def squad_pending(published: dict[tuple[str, int], set[str]]) -> list[tuple[str, int]]:
+    """(liga, temporada) con resultados y sin plantel, de clubes con artículo de temporada en inglés.
+    Bolivia queda afuera a propósito: no se publica ese plantel. Desde 2014 (los artículos de club)."""
+    return sorted(
+        (
+            (uid, year)
+            for (uid, year), have in published.items()
+            if 2014 <= year < SEASON_YEAR
+            and uid[:3] in EN_CLUB_SEASONS
+            and uid[:3] != "bol"
+            and "league_result" in have
+            and "league_squad" not in have
+        ),
+        key=lambda job: (-job[1], job[0]),
+    )
+
+
+def club_squads(client: PoliteClient, titles: list[str], teams: set[str], year: int) -> list[dict[str, Any]]:
+    """Plantel de cada club a partir de su artículo de temporada (`league_squad`, con `season`)."""
+    rows: list[dict[str, Any]] = []
+    for title in titles:
+        club = re.sub(rf"^{year}[–-]?(\d{{2,4}})? | season$", "", title).strip()
+        team = next((t for t in sorted(teams) if _core(t) & _core(club)), None)
+        if team is None:
+            continue
+        try:
+            text = client.get(f"{wl.EN_BASE_URL}/wiki/{quote(title.replace(' ', '_'))}?action=raw").text()
+        except lw.ERRORS:
+            continue
+        rows += [{**r, "team_name": team, "season": year} for r in ws.parse_squad(text, team)]
+    return rows
+
+
 def wiki_titles(client: PoliteClient, uid: str, year: int) -> list[str]:
     """Artículos de Wikipedia de una liga y temporada: los de `futbol-argentino-data` (cada fila trae el
     suyo), los de las copas y los que ya leen los resultados."""
@@ -797,13 +835,29 @@ def run(
         except Exception:  # un artículo raro no corta las otras ligas
             ex.league_broke(uid)
             continue
-        if lines:
+        if lines or events:  # las incidencias valen aunque no alcancen los goleadores por jugador
             tag = {"country_code": uid[:3].upper(), "competition_uid": uid}
             rows["league_scorer"] += [{**r, **tag} for r in lines]
             rows["league_match_event"] += [{**r, **tag, "season": year} for r in events]
             goals[(uid, year)] = events
             written.append((uid, year))
-            print(f"{uid} {year}: {len(lines)} goleadores por partido (Wikipedia).", file=sys.stderr)
+            print(f"{uid} {year}: {len(lines)} goleadores, {len(events)} goles (Wikipedia).", file=sys.stderr)
+    for uid, year in squad_pending(done(manifest)):
+        if time.monotonic() > wiki_deadline:
+            break
+        try:
+            results = read(f"pais={uid[:3].upper()}/liga={uid}/temporada={year}/league_result.parquet")
+            wiki = clients[wl.SOURCE]
+            teams = {r[k] for r in results for k in ("home_team", "away_team")}
+            squads = club_squads(wiki, club_season_titles(wiki, uid, year, teams), teams, year)
+        except Exception:  # un club raro no corta las otras ligas
+            ex.league_broke(uid)
+            continue
+        if squads:
+            tag = {"country_code": uid[:3].upper(), "competition_uid": uid}
+            rows["league_squad"] += [{**r, **tag} for r in squads]
+            written.append((uid, year))
+            print(f"{uid} {year}: {len(squads)} jugadores de plantel (Wikipedia).", file=sys.stderr)
     published = done(manifest)
     for uid, year in team_pending(published):
         base = f"pais={uid[:3].upper()}/liga={uid}/temporada={year}"

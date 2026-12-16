@@ -338,6 +338,22 @@ def test_wikipedia_typos_merge_and_half_tournaments_are_not_whole() -> None:
     assert not lw.is_whole(season[:66], 40)  # seis clubes con 16 partidos y seis con 6
 
 
+def test_wikipedia_article_follows_its_redirect() -> None:
+    from types import SimpleNamespace
+
+    from pipeline import league_wikipedia as lw
+
+    class Client:
+        def get(self, url: str, **_: object) -> SimpleNamespace:
+            moved = "Liga_de_Ascenso" in url
+            return SimpleNamespace(
+                text=lambda: WIKI_ROUND if moved else "#REDIRECCIÓN [[Liga de Ascenso 2026]]"
+            )
+
+    out = lw.collect(Client(), "chi-primera-b", 2026, today=date(2026, 4, 3))  # type: ignore[arg-type]
+    assert len(out["league_result"]) == 2
+
+
 SPORTS_TABLES = """==Torneo Apertura==
 ===Regular stage===
 ====Standings====

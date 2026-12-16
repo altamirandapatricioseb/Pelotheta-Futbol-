@@ -17,7 +17,8 @@ Fuentes, en orden de preferencia para los resultados de una liga y temporada:
   completas).
 - OpenFootball (Brasil A y B, Colombia, Libertadores y Sudamericana; CC0).
 - Artículos de Wikipedia en español con otro nombre en temporadas pasadas (`HISTORY_TITLES`: Colombia,
-  Bolivia, Brasil, Perú, Chile, Paraguay, Uruguay, Ecuador, Venezuela), solo temporadas enteras.
+  Bolivia, Brasil, Perú, Chile, Paraguay, Uruguay, Ecuador, Venezuela, y sus segundas divisiones), solo
+  temporadas enteras.
 - La tabla oficial de la Wikipedia en inglés (Perú, Venezuela, Brasil B) reemplaza a la calculada.
 Antes de 2014 solo se buscan las ligas y años que alguna fuente cubre (hoy, Argentina). De las copas se
 publican solo resultados y fichas: una tabla única o situaciones de liga no tienen sentido en una copa.
@@ -143,6 +144,32 @@ HISTORY_TITLES: dict[str, list[tuple[str | None, str, Container[int]]]] = {
         ("Apertura", "Torneo Apertura {year} (Venezuela)", {2025}),
         ("Clausura", "Torneo Clausura {year} (Venezuela)", {2025}),
     ],
+    # Segundas divisiones: solo los años con todos los partidos en el artículo.
+    "bra-serie-c": [
+        (None, "Campeonato Brasileño de Fútbol Serie C {year}", {2016, 2017, *range(2024, 2100)})
+    ],
+    "chi-primera-b": [
+        (None, "Primera B de Chile {year}-{next}", {2015, 2016}),
+        (None, "Primera B de Chile {year}", range(2018, 2100)),
+    ],
+    "col-primera-b": [(None, "Primera B {year} (Colombia)", {*range(2014, 2021), *range(2022, 2100)})],
+    "ecu-serie-b": [
+        (None, "Campeonato Ecuatoriano de Fútbol Serie B {year}", range(2015, 2019)),
+        (None, "Serie B de Ecuador {year}", {2014, *range(2019, 2100)}),
+    ],
+    "par-intermedia": [
+        (None, "División Intermedia {year}", {2014, 2015, 2016, 2018, 2019, *range(2021, 2100)})
+    ],
+    "per-liga-2": [
+        (None, "Segunda División de Perú {year}", {2017, 2018}),
+        (None, "Liga 2 {year} (Perú)", {2019, 2020, 2022, 2023, 2025}),
+        (None, "Liga2 {year} (Perú)", range(2026, 2100)),
+    ],
+    "uru-segunda": [
+        (None, "Campeonato Uruguayo de Segunda División {year}-{next}", {2014}),
+        (None, "Campeonato Uruguayo de Segunda División {year}", {*range(2016, 2020), *range(2021, 2100)}),
+    ],
+    "ven-segunda": [(None, "Segunda División de Venezuela {year}", {2020, 2023, *range(2026, 2100)})],
 }
 # Publicadas a medias antes del 15-dic-2026 (un torneo de los dos, o el comienzo): partidos que tenían. Se
 # vuelven a bajar hasta que el manifest muestre más.
@@ -245,6 +272,11 @@ def _futbol_argentino_games(client: PoliteClient, uid: str, year: int) -> Games:
 
 
 OPENFOOTBALL_FIRST = {"bra-serie-a", "bra-serie-b", "col-primera-a"}
+# Sin artículo completo fuera de los años de `HISTORY_TITLES`: no se publica lo que haya a medias.
+ONLY_LISTED = OPENFOOTBALL_FIRST | {
+    "bra-serie-c", "chi-primera-b", "col-primera-b", "ecu-serie-b",
+    "par-intermedia", "per-liga-2", "uru-segunda", "ven-segunda",
+}  # fmt: skip
 
 
 def has_history(uid: str, year: int) -> bool:
@@ -263,10 +295,7 @@ RESULT_SOURCES: list[tuple[str, Callable[[str, int], bool], Callable[..., Tables
     (
         wl.SOURCE,
         lambda uid, year: (
-            uid in lw.LEAGUES
-            and uid not in OPENFOOTBALL_FIRST  # Brasil B 2014–2016: artículo sin partidos
-            and year >= WIKI_FROM
-            and not has_history(uid, year)
+            uid in lw.LEAGUES and uid not in ONLY_LISTED and year >= WIKI_FROM and not has_history(uid, year)
         ),
         _wikipedia,
     ),

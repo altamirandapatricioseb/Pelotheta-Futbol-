@@ -37,6 +37,14 @@ const RESULTS_SOURCE: Readonly<Record<string, string>> = {
   'ecu-serie-a': 'wikipedia',
   'per-liga-1': 'wikipedia',
   'bra-serie-b': 'wikipedia',
+  'bra-serie-c': 'wikipedia',
+  'chi-primera-b': 'wikipedia',
+  'col-primera-b': 'wikipedia',
+  'ecu-serie-b': 'wikipedia',
+  'par-intermedia': 'wikipedia',
+  'per-liga-2': 'wikipedia',
+  'uru-segunda': 'wikipedia',
+  'ven-segunda': 'wikipedia',
   'ven-primera': 'comunidadfutve|wikipedia',
 };
 

@@ -26,6 +26,7 @@ from pipeline.models import LeagueResultRecord, StandingRecord
 from sources import openmeteo as om
 from sources import sportspress as sp
 from sources import wikipedia_league as wl
+from sources import wikipedia_matches as wm
 from sources.http_client import FetchError, PoliteClient, RetryableFetchError
 from sources.promiedos import stadium_words
 
@@ -41,6 +42,15 @@ LEAGUES: dict[str, list[tuple[str | None, str]]] = {
         ("Apertura", "Torneo Apertura {year} (Perú)"),
         ("Clausura", "Torneo Clausura {year} (Perú)"),
     ],
+    # Segundas divisiones (y la tercera de Brasil): resultados y tabla calculada.
+    "bra-serie-c": [(None, "Campeonato Brasileño de Fútbol Serie C {year}")],
+    "chi-primera-b": [(None, "Primera B de Chile {year}")],
+    "col-primera-b": [(None, "Primera B {year} (Colombia)")],
+    "ecu-serie-b": [(None, "Serie B de Ecuador {year}")],
+    "par-intermedia": [(None, "División Intermedia {year}")],
+    "per-liga-2": [(None, "Liga2 {year} (Perú)")],
+    "uru-segunda": [(None, "Campeonato Uruguayo de Segunda División {year}")],
+    "ven-segunda": [(None, "Segunda División de Venezuela {year}")],
 }
 # Ligas sin tabla abierta en otra fuente: la tabla oficial del artículo en inglés (5j-12). Sus
 # resultados por partido son de Bzzoiro o ScoutingStats y siguen privados.
@@ -51,8 +61,8 @@ EN_TABLES = {
 }
 ERRORS = (FetchError, RetryableFetchError, ValueError)
 # Hora de cada país (ninguno cambia la hora en verano) y su código ISO para ubicar la ciudad.
-UTC_OFFSETS = {"bol": -4, "ecu": -5, "per": -5, "ven": -4, "bra": -3, "col": -5}
-ISO = {"bol": "BO", "ecu": "EC", "per": "PE", "ven": "VE", "bra": "BR", "col": "CO"}
+UTC_OFFSETS = {"bol": -4, "ecu": -5, "per": -5, "ven": -4, "bra": -3, "col": -5, "par": -3, "uru": -3}
+ISO = {"bol": "BO", "ecu": "EC", "per": "PE", "ven": "VE", "bra": "BR", "col": "CO", "par": "PY", "uru": "UY"}
 
 
 def _key(name: str) -> str:
@@ -93,7 +103,7 @@ def merge_typos(games: list[wl.WikiGame]) -> list[wl.WikiGame]:
     games = [replace(g, home_team=names[g.home_team], away_team=names[g.away_team]) for g in games]
     played = Counter(t for g in games for t in (g.home_team, g.away_team))
     met = {frozenset((g.home_team, g.away_team)) for g in games}
-    full = Counter(played.values()).most_common(1)[0][0] if played else 0
+    full = max(played.values(), default=0)
     alias: dict[str, str] = {}
     for few in sorted(played, key=lambda t: played[t]):
         options = [
@@ -331,6 +341,9 @@ def collect(
     for phase, title in titles or LEAGUES[league_uid]:
         path = title.format(year=season_year).replace(" ", "_")
         text = client.get(f"{wl.BASE_URL}/wiki/{quote(path)}?action=raw", use_cache=False).text()
+        if target := wm.redirect_target(text):  # `action=raw` no sigue la redirección
+            url = f"{wl.BASE_URL}/wiki/{quote(target.replace(' ', '_'))}?action=raw"
+            text = client.get(url, use_cache=False).text()
         if min_games:
             after = max((g.match_date for g in games), default=date(season_year, 1, 1))
             found = merge_typos(wl.parse_games(text, season_year, after))
@@ -345,7 +358,8 @@ def collect(
         clubs = {**clubs, **wl.parse_clubs(text)}
         # Con un artículo por torneo (Perú) vale el último que publica goleadores: el torneo en curso.
         leaders = wl.parse_leaders(text) or leaders
-    if min_games:
+    # Con la temporada en curso recién se sabe quién no se enfrentó cuando ya hay bastantes partidos.
+    if min_games or len(games) >= 100:
         games = merge_typos(games)  # «Melgar» en un torneo y «FBC Melgar» en el otro
     out = tables(games, league_uid, season_year, phases, clubs=clubs, weather=weather)
     names = canonical_names(games)

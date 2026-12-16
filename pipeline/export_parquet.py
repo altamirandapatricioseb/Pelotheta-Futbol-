@@ -1011,6 +1011,9 @@ LEAGUE_LABELS = {
     "arg-federal-a": "Torneo Federal A",
     "bra-serie-a": "Série A", "col-primera-a": "Primera A", "ecu-serie-a": "Serie A", "per-liga-1": "Liga 1",
     "ven-primera": "Liga FUTVE",
+    "bra-serie-b": "Série B", "bra-serie-c": "Série C", "chi-primera-b": "Primera B",
+    "col-primera-b": "Primera B", "ecu-serie-b": "Serie B", "par-intermedia": "División Intermedia",
+    "per-liga-2": "Liga 2", "uru-segunda": "Segunda División", "ven-segunda": "Segunda División",
 }  # fmt: skip
 MODEL_VIEWS = ("league_prediction", "team_strength", "model_run")
 

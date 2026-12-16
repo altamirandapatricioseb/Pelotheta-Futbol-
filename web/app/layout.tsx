@@ -8,7 +8,7 @@ import { SystemMark, TeamMark } from '@/components/header/brand-marks';
 import { SeasonPicker } from '@/components/header/season-picker';
 import { SiteHeader } from '@/components/header/site-header';
 import { MotionProvider } from '@/components/motion-provider';
-import { listSeasons } from '@/lib/data/parquet';
+import { listSeasons, seasonGapsOf } from '@/lib/data/parquet';
 import { getSelectedSeason } from '@/lib/selected-season';
 import { SEASON } from '@/lib/season';
 import { getSelectedTeam } from '@/lib/selected-team';
@@ -59,8 +59,11 @@ const metadata: Metadata = {
 // Las temporadas salen de leer los partidos de años pasados: llegan después, sin frenar la página.
 async function Seasons({ uid, selected }: { uid: string; selected: number }) {
   // Sin el archivo (caído), el selector no aparece: queda la temporada en curso.
-  const seasons = await listSeasons(uid).catch(() => []);
-  return <SeasonPicker seasons={seasons} selected={selected} />;
+  const [seasons, gaps] = await Promise.all([
+    listSeasons(uid).catch(() => []),
+    seasonGapsOf(uid).catch(() => ({})),
+  ]);
+  return <SeasonPicker seasons={seasons} selected={selected} gaps={gaps} />;
 }
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

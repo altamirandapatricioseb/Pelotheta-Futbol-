@@ -1,3 +1,5 @@
+import type { GapKey } from '@/lib/data/season-gaps';
+
 // Selector de equipo de la landing (país → categoría → equipo). Países de la Conmebol, los que
 // juegan la Libertadores. Esta es la lista de respaldo: /elegir arma las ligas y los clubes con el
 // archivo abierto (lib/data/chooser.ts) y usa esta solo si el archivo no responde.
@@ -6,6 +8,8 @@ export interface Team {
   slug: string;
   name: string;
   available: boolean;
+  /** Huecos de la liga del club por temporada (punto rojo en el selector). Solo viene del archivo. */
+  gaps?: Partial<Record<number, GapKey[]>>;
 }
 
 export interface Category {

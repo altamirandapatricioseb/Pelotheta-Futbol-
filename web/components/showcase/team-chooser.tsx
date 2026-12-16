@@ -12,6 +12,7 @@ import { useEffect } from 'react';
 
 import { categoryAvailable, countryAvailable, resolveChoice, type Category, type Country } from '@/config/teams';
 
+import { type GapKey, gapText } from '@/lib/data/season-gaps';
 import { SEASON } from '@/lib/season';
 
 import { ThetaLoader } from './theta-mark';
@@ -39,14 +40,21 @@ interface TileProps {
   href: string;
   available: boolean;
   code?: string;
+  /** Lo que falta en esta temporada: punto rojo y el detalle en el tooltip. */
+  gap?: readonly GapKey[];
 }
 
-function Tile({ name, meta, href, available, code }: TileProps) {
+function Tile({ name, meta, href, available, code, gap }: TileProps) {
   const body = (
     <>
       {code ? <span className="show-tile__code">{code}</span> : null}
       <span className="show-tile__name">{name}</span>
       <span className="show-tile__meta">{available ? meta : 'Sin datos todavía'}</span>
+      {gap?.length ? (
+        <span className="show-tile__gap" title={gapText(gap)}>
+          <span aria-hidden="true">●</span> {gapText(gap)}
+        </span>
+      ) : null}
     </>
   );
   return (
@@ -106,6 +114,7 @@ export function TeamChooser({ countries, seasons }: { countries: readonly Countr
           meta={y === SEASON ? 'En curso' : 'Temporada cerrada'}
           href={`/elegir?pais=${c.slug}&categoria=${k.slug}&equipo=${team.slug}&temporada=${String(y)}`}
           available
+          gap={team.gaps?.[y]}
         />
       ));
     }
@@ -117,6 +126,7 @@ export function TeamChooser({ countries, seasons }: { countries: readonly Countr
           meta="Con datos"
           href={`/elegir?pais=${c.slug}&categoria=${k.slug}&equipo=${t.slug}`}
           available={t.available}
+          gap={t.gaps?.[SEASON]}
         />
       ));
     }

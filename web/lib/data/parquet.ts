@@ -5,6 +5,7 @@ import { cache } from 'react';
 import { compressors } from 'hyparquet-compressors';
 import { z } from 'zod';
 
+import { type GapKey, seasonGaps } from '@/lib/data/season-gaps';
 import { inSeason, SEASON } from '@/lib/season';
 import { getSelectedSeason } from '@/lib/selected-season';
 
@@ -272,6 +273,25 @@ export async function listSeasons(uid: string): Promise<number[]> {
     );
   }
   return [...years].filter((y) => y <= SEASON).toSorted((a, b) => b - a);
+}
+
+/** Huecos de cada liga del país por temporada, con el nombre que muestra el selector de equipos. Solo el
+ * manifest. Se acota al país: «Primera División» existe en Argentina y en Bolivia. */
+export async function gapsByLeague(country = 'ARG'): Promise<Map<string, Record<number, GapKey[]>>> {
+  const files = (await getManifest()).archivos;
+  const prefix = `${country.toLowerCase()}-`;
+  const ids = new Set(
+    files.map((f) => leagueOf(f.ruta)).filter((id): id is string => id !== null && id.startsWith(prefix)),
+  );
+  return new Map([...ids].map((id) => [LEAGUE_NAMES[id] ?? id, seasonGaps(files, id)]));
+}
+
+/** Temporadas de la liga del club con datos que faltan (punto rojo en el selector). Usa solo el manifest. */
+export async function seasonGapsOf(uid: string): Promise<Record<number, GapKey[]>> {
+  const ctx = await getClubContext(uid);
+  const league = ctx.ok ? (ctx.data?.league ?? null) : null;
+  if (league === null) return {};
+  return seasonGaps((await getManifest()).archivos, league);
 }
 
 /** Clubes con datos en un país, con su liga, ordenados por liga y nombre. */

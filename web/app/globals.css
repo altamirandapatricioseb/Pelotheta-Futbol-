@@ -2470,6 +2470,25 @@ h3 {
   font-weight: 600;
   padding: 4px 8px;
 }
+/* Punto rojo: año con datos que no encontramos (lib/data/season-gaps.ts). Lo usa SeasonPicker (layout.tsx). */
+.season-picker__option--gap {
+  color: #d32f2f;
+}
+.show-tile__gap {
+  color: #d32f2f;
+  font-size: 0.8em;
+  display: block;
+  margin-top: 4px;
+}
+.season-picker__gap {
+  color: #d32f2f;
+  font-size: 0.85em;
+  margin-left: 8px;
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* Espera de datos (ThetaLoader): el logo Θ en un ciclo. Mismo para todos los clubes; los colores salen
    del tema, así que sirve en claro y oscuro. */
